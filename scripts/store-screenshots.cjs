@@ -15,7 +15,8 @@ const DEVICES = [
   // Google Play: スマホ(1080×1920)・タブレット(1800×3200)。どちらも 9:16(縦)。ページ全体が画面に入る向きにする
   { name: 'play-phone', viewport: { width: 360, height: 640 }, scale: 3 },
   { name: 'play-tablet', viewport: { width: 900, height: 1600 }, scale: 2 },
-  // App Store: iPhone 6.9 インチ(1320×2868)・iPad 13 インチ(2064×2752)
+  // App Store: iPhone 6.3 インチ(1206×2622。今の App Store Connect が求める大きさ)・6.9 インチ(1320×2868)・iPad 13 インチ(2064×2752)
+  { name: 'appstore-iphone-6.3', viewport: { width: 402, height: 874 }, scale: 3 },
   { name: 'appstore-iphone-6.9', viewport: { width: 440, height: 956 }, scale: 3 },
   { name: 'appstore-ipad-13', viewport: { width: 1032, height: 1376 }, scale: 2 },
 ];
