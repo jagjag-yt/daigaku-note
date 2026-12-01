@@ -2,7 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   プライバシーマニフェスト(App Store の審査で読まれる)。privacy.html と App Store Connect の「App のプライバシー」と同じ内容にそろえる。
-  - 追跡(トラッキング)はしない。広告を入れるときは、ここと privacy.html を書き直す
+  - 追跡(トラッキング)はしない。広告(AdMob、js/ads.js)はトラッキングの許可を求めず、好みに合わせない広告だけを頼む。
+    広告の SDK が集めるもの(端末の ID・操作・診断など)は、SDK が自分のマニフェストで申告する。App Store Connect の答えは docs/ストア公開.md
   - 集めるもの: メールアドレス(ログイン)、利用者の ID(アカウント・Apple・Google の ID)、ノート・PDF(その他のユーザーコンテンツ)と
     ノートに貼った画像(写真やビデオ)の同期。どれもアカウントにひも付き、使い道はアプリの機能だけ
   - アプリ自身のネイティブのコードは「理由が要る API」を使っていない(Capacitor の分は Capacitor が自分のマニフェストで申告している)

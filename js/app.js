@@ -11,6 +11,8 @@ import { buildSyncFile, importSyncFile } from './sync.js';
 import * as search from './search.js';
 import * as dav from './webdav.js';
 import * as accountUI from './account-ui.js';
+import { adFree, cachedPerks } from './account.js';
+import * as ads from './ads.js';
 import { icon, fillIcons, openPopover, closePopover, menu, retargetPopover, popoverOpen, safeRect } from './ui.js';
 import * as native from './native.js';
 import * as TF from './transform.js';
@@ -307,13 +309,16 @@ function showDialog(d, focusEl) {
 // 利用規約・プライバシーポリシーのページ(a[data-doc])。ブラウザ版は新しいタブで開く(書いている途中の画面を離れないように)。
 // アプリ版は、公開している Web 版の同じページを OS のブラウザの画面で開く(アプリの画面の中で移ると戻れないため)
 const PUBLIC_WEB = 'https://jagjag-yt.github.io/daigaku-note/';
+function openDoc(href) {
+  if (!navigator.onLine) { toast('インターネットにつながっていないため、開けません。'); return; }
+  native.openPage(new URL(href, PUBLIC_WEB).href).catch(() => toast('ページを開けませんでした。'));
+}
 function bindDocLinks() {
   document.addEventListener('click', (e) => {
     const a = e.target.closest?.('a[data-doc]');
     if (!a || !native.isNative) return;
     e.preventDefault();
-    if (!navigator.onLine) { toast('インターネットにつながっていないため、開けません。'); return; }
-    native.openPage(new URL(a.getAttribute('href'), PUBLIC_WEB).href).catch(() => toast('ページを開けませんでした。'));
+    openDoc(a.getAttribute('href'));
   });
 }
 
@@ -839,6 +844,8 @@ function bindLibrary() {
   };
   $('#sync-btn').onclick = () => openSync();
   accountUI.init({ askConfirm, toast, showDialog, coarse, setSyncStatus, route, countNotes, penBusy: () => !!(active || penPending) });
+  // 本棚の下の広告(アプリ版の無料プランだけ)。ログイン中で特典をまだ受け取っていなければ、受け取るまで出さない
+  ads.init({ adFree: () => adFree(dav.config().user), unknown: () => { const c = dav.config(); return !!c.account && cachedPerks(c.user) === null; }, toast, openDoc });
   $('#sync-close').onclick = () => $('#sync-dialog').close();
   $('#sync-export').onclick = async () => {
     const json = await buildSyncFile(S.rec.device);
