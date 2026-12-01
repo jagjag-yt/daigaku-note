@@ -61,6 +61,21 @@ const fakeCapacitor = () => {
   };
 };
 
+// 広告(AdMob)のふり。js/ads.js が呼ぶものだけ。バナーを出すと高さ 60 を知らせる(@capacitor-community/admob と同じ)
+const fakeAdMob = () => {
+  localStorage.setItem('kakitame.adsTest', '1'); // Google のテスト広告(ID が空でも出す)
+  const ads = (window.__native.ads = { calls: [], shown: false, listeners: {} });
+  const size = (h) => (ads.listeners.bannerAdSizeChanged || []).forEach((cb) => cb({ width: h ? 412 : 0, height: h }));
+  window.Capacitor.Plugins.AdMob = {
+    addListener: (ev, cb) => { (ads.listeners[ev] ||= []).push(cb); return Promise.resolve({ remove() {} }); },
+    initialize: async (o) => { ads.calls.push(['initialize', o]); },
+    showBanner: async (o) => { ads.calls.push(['showBanner', o]); ads.shown = true; size(60); },
+    hideBanner: async () => { ads.calls.push(['hideBanner']); ads.shown = false; size(0); },
+    resumeBanner: async () => { ads.calls.push(['resumeBanner']); ads.shown = true; size(60); },
+    removeBanner: async () => { ads.calls.push(['removeBanner']); ads.shown = false; },
+  };
+};
+
 async function draw(page, pts) {
   await page.mouse.move(pts[0][0], pts[0][1]);
   await page.mouse.down();
@@ -68,7 +83,7 @@ async function draw(page, pts) {
   await page.mouse.up();
 }
 
-async function device(browser, viewport, errors, name) {
+async function device(browser, viewport, errors, name, { ads = false } = {}) {
   const ctx = await browser.newContext({ viewport, hasTouch: false });
   const page = await ctx.newPage();
   page.on('pageerror', (e) => errors.push(`${name}: ${e.message}`));
@@ -88,6 +103,7 @@ async function device(browser, viewport, errors, name) {
     return { status: res.status, headers, body: body.toString('base64') };
   });
   await page.addInitScript(fakeCapacitor);
+  if (ads) await page.addInitScript(fakeAdMob);
   await page.addInitScript((api) => localStorage.setItem('daigaku-note.api', api), API);
   await page.goto(URL);
   await page.waitForSelector('#auth:not([hidden])');
@@ -231,13 +247,50 @@ async function syncNow(p) {
     log('戻る: ダイアログを閉じ、本棚ではアプリを裏に回す');
 
     // 別の端末(タブレット)で受け取る
-    const B = await device(browser, { width: 800, height: 1280 }, errors, 'B');
+    // 端末 B では広告(テスト広告)も確かめる
+    const B = await device(browser, { width: 800, height: 1280 }, errors, 'B', { ads: true });
+    const bp = B.page;
+    const adShown = () => bp.evaluate(() => window.__native.ads.shown);
+    const waitAd = (on) => bp.waitForFunction((v) => window.__native.ads.shown === v && document.documentElement.classList.contains('ad-on') === v, on);
+    await bp.waitForTimeout(300);
+    if (await adShown()) fail('ログインの画面で広告を出した');
     await signIn(B, 'login');
-    log('B:', await syncNow(B.page));
-    await B.page.waitForSelector(`.card:has-text("${TITLE}")`);
-    await B.page.click(`.card:has-text("${TITLE}") .cover`);
-    await B.page.waitForSelector('.page path, .page svg path');
+    await waitAd(true);
+    const first = await bp.evaluate(() => window.__native.ads.calls.slice(0, 2));
+    if (first[0]?.[0] !== 'initialize' || first[0][1]?.maxAdContentRating !== 'ParentalGuidance') fail('広告の SDK の起動がおかしい: ' + JSON.stringify(first));
+    const opt = first[1]?.[1] || {};
+    if (first[1]?.[0] !== 'showBanner' || opt.npa !== true || opt.isTesting !== true || opt.position !== 'BOTTOM_CENTER' || !/^ca-app-pub-3940256099942544\//.test(opt.adId)) fail('バナーの頼み方がおかしい: ' + JSON.stringify(first[1]));
+    const pad = await bp.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#library')).paddingBottom));
+    if (pad < 60) fail('広告の下に本棚が隠れる(余白 ' + pad + 'px)');
+    await bp.waitForFunction(() => /広告を表示/.test(document.querySelector('#toast-msg').textContent) && !document.querySelector('#toast').hidden);
+    log('B: 本棚の下にテスト広告を出す(好みに合わせない広告・余白を空ける・一度だけ知らせる)');
+    log('B:', await syncNow(bp));
+    await waitAd(true);
+    await bp.click('#sync-btn');
+    await waitAd(false);
+    await bp.click('#sync-close');
+    await waitAd(true);
+    await bp.waitForSelector(`.card:has-text("${TITLE}")`);
+    await bp.click(`.card:has-text("${TITLE}") .cover`);
+    await bp.waitForSelector('.page path, .page svg path');
     log('端末 B にノートと線が届いた');
+    await waitAd(false);
+    await bp.evaluate(() => window.__native.back());
+    await bp.waitForSelector('#library:not([hidden])');
+    await waitAd(true);
+    // Pro などで広告なしになったら、バナーを消す
+    await bp.evaluate(() => {
+      const k = 'daigaku-note.perks';
+      const v = JSON.parse(localStorage.getItem(k) || 'null');
+      if (!v) throw new Error('特典が端末に覚えられていない');
+      localStorage.setItem(k, JSON.stringify({ ...v, adFree: true }));
+      window.dispatchEvent(new Event('kakitame:perks'));
+    });
+    await waitAd(false);
+    if ((await bp.evaluate(() => window.__native.ads.calls.at(-1)[0])) !== 'removeBanner') fail('広告なしになってもバナーを消さない');
+    const n = await bp.evaluate(() => window.__native.ads.calls.filter((c) => c[0] === 'initialize').length);
+    if (n !== 1) fail('広告の SDK を ' + n + ' 回起動した');
+    log('B: ダイアログ・ノートの上では広告を隠し、本棚に戻ると出し直す。広告なしになったら消す');
 
     if (errors.length) fail('エラー:\n' + errors.join('\n'));
     log('アプリ版の通し確認 おわり');

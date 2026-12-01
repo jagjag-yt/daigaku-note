@@ -60,6 +60,8 @@ jobs:
           java-version: 21
       - uses: gradle/actions/setup-gradle@v4
       - run: npm ci
+      - name: AdMob の ID がそろっているか確かめる
+        run: node scripts/check-ad-ids.mjs
       - name: 画面のファイルをアプリに入れる
         run: npm run build:web && npx cap sync android
       - name: 署名の鍵を用意する
@@ -127,6 +129,8 @@ jobs:
           major=$(xcodebuild -version | awk 'NR==1{split($2,v,"."); print v[1]}')
           if [ "$major" -lt 26 ]; then echo "::error::Xcode 26 以上が要ります(今は $major)"; exit 1; fi
       - run: npm ci
+      - name: AdMob の ID がそろっているか確かめる
+        run: node scripts/check-ad-ids.mjs
       - name: 画面のファイルをアプリに入れる
         run: npm run build:web && npx cap sync ios
       # ビルドの番号は、作った時刻(2026年1月1日からの分)。上げるたびに大きくなる(Android の versionCode と同じ決め方)
