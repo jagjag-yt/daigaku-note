@@ -857,3 +857,8 @@ body:has(#editor.tb-bottom:not([hidden])) #toast { bottom: calc(72px + var(--sa-
 .auth-legal { margin: 12px 0 0; color: var(--muted); font-size: 13px; text-align: center; line-height: 1.6; }
 .auth-legal a { color: var(--accent); }
 .set-legal a { color: var(--accent); }
+
+/* 本棚の下の広告(アプリ版だけ。js/ads.js)。バナーは OS が画面の上に重ねて描くので、その高さぶん空ける。
+   バナーはホームバーなどの上に置かれるので、--sa-bottom も足す */
+html.ad-on #library { padding-bottom: calc(var(--ad-h, 0px) + var(--sa-bottom)); }
+html.ad-on body:has(#library:not([hidden])) #toast { bottom: calc(var(--ad-h, 0px) + var(--sa-bottom) + 24px); }

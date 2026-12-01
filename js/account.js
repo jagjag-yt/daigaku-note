@@ -71,6 +71,8 @@ export function savePerks(userId, perks, adFree) {
     if (!userId) globalThis.localStorage?.removeItem(PERKS_KEY);
     else globalThis.localStorage?.setItem(PERKS_KEY, JSON.stringify({ userId, perks: Array.isArray(perks) ? perks : [], adFree: !!adFree }));
   } catch { /* 保存できない環境では、毎回サーバーに聞く */ }
+  // 広告を出すかを決め直す(js/ads.js)。Node のテストには Event がないので確かめてから
+  if (typeof Event === 'function') globalThis.dispatchEvent?.(new Event('kakitame:perks'));
 }
 /** 端末に覚えた特典の一覧。そのアカウントのものがなければ null */
 export function cachedPerks(userId) {
@@ -83,7 +85,7 @@ export function cachedPerks(userId) {
 }
 /**
  * 広告を出さないか(Pro・Max・広告なしの特典)。端末に覚えたものだけで決める。
- * 広告を出すときに使う予定(広告はまだ入っていない)。userId は今ログインしているアカウント。ログインしていなければ false
+ * 本棚の広告(js/ads.js)で使う。userId は今ログインしているアカウント。ログインしていなければ false
  */
 export function adFree(userId) {
   try {
@@ -95,7 +97,7 @@ export function adFree(userId) {
 }
 /**
  * その特典をいま持っているか(端末に覚えたものだけで決める。通信はしない)。
- * 広告を出すときに使う予定(広告はまだ入っていない)。userId は今ログインしているアカウント
+ * userId は今ログインしているアカウント
  */
 export function hasPerk(perk, userId) {
   try {

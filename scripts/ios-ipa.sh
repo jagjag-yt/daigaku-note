@@ -12,7 +12,7 @@ if ! xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Releas
   -clonedSourcePackagesDirPath build/spm \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
   build > "$OUT/xcodebuild.log" 2>&1; then
-  grep -E 'error:|BUILD FAILED|The following build commands failed' "$OUT/xcodebuild.log" | head -n 40
+  grep -E -A8 'error:|BUILD FAILED|The following build commands failed' "$OUT/xcodebuild.log" | head -n 60
   echo "::error::実機用のアプリを作れませんでした(全部のログは Artifacts の xcodebuild.log)"
   exit 1
 fi

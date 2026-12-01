@@ -25,7 +25,7 @@ if ! xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug 
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath build/ios -clonedSourcePackagesDirPath build/spm ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO \
   build > "$OUT/xcodebuild.log" 2>&1; then
-  grep -E 'error:|BUILD FAILED|The following build commands failed' "$OUT/xcodebuild.log" | head -n 40
+  grep -E -A8 'error:|BUILD FAILED|The following build commands failed' "$OUT/xcodebuild.log" | head -n 60
   echo "::error::iOS アプリを作れませんでした(全部のログは Artifacts の xcodebuild.log)"
   exit 1
 fi
