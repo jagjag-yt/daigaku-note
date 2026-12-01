@@ -14,7 +14,8 @@
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
             android:value="@string/admob_app_id" />
-        <!-- 広告の SDK の計測を、js/ads.js が SDK を起動する(はじめて広告を出す)まで始めない -->
+        <!-- 広告の SDK のアプリの計測だけを、js/ads.js が SDK を起動するまで遅らせる。
+             SDK の起動の準備そのものはアプリの起動時に走るので、「何も送らない」保証ではない(privacy.html もそう書いていない) -->
         <meta-data
             android:name="com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT"
             android:value="true" />

@@ -63,11 +63,11 @@ const fakeCapacitor = () => {
 
 // 広告(AdMob)のふり。js/ads.js が呼ぶものだけ。@capacitor-community/admob と同じく、
 // showBanner は広告が届く前に終わり、delay ミリ秒あとに届く(bannerAdLoaded と高さ 60)か、fail なら失敗を知らせてバナーを捨てる。
-// 届く前の removeBanner は取り消し。resumeBanner は、バナーがなければ何もしない(Android と同じ)
+// reject なら showBanner が断る。届く前の removeBanner は取り消し。resumeBanner は、バナーがなければ何もしない(Android と同じ)
 const fakeAdMob = () => {
   localStorage.setItem('kakitame.adsTest', '1'); // Google のテスト広告(ID が空でも出す)
   localStorage.setItem('kakitame.adsRetryMs', '1500');
-  const ads = (window.__native.ads = { calls: [], shown: false, banner: false, listeners: {}, delay: 200, fail: false, timer: 0 });
+  const ads = (window.__native.ads = { calls: [], shown: false, banner: false, listeners: {}, delay: 200, fail: false, reject: false, timer: 0 });
   const emit = (ev, data) => (ads.listeners[ev] || []).forEach((cb) => cb(data));
   const size = (h) => emit('bannerAdSizeChanged', { width: h ? 412 : 0, height: h });
   window.Capacitor.Plugins.AdMob = {
@@ -75,6 +75,7 @@ const fakeAdMob = () => {
     initialize: async (o) => { ads.calls.push(['initialize', o]); },
     showBanner: async (o) => {
       ads.calls.push(['showBanner', o]);
+      if (ads.reject) throw new Error('Banner was removed or replaced'); // 前のバナーの片づけが終わっていないときの Android
       clearTimeout(ads.timer);
       ads.timer = setTimeout(() => {
         if (ads.fail) { emit('bannerAdFailedToLoad', { code: 3, message: 'No fill' }); return; }
@@ -307,7 +308,13 @@ async function syncNow(p) {
     await bp.evaluate(() => { window.__native.ads.fail = false; });
     if (await bp.evaluate(() => document.documentElement.classList.contains('ad-on'))) fail('失敗したのに余白を空けたまま');
     await waitAd(true);
-    log('B: 読み込みに失敗したら、少し待ってから頼み直す');
+    // showBanner に断られても、少し待って頼み直す
+    await bp.evaluate(() => { window.__native.ads.reject = true; });
+    await bp.setViewportSize({ width: 800, height: 1280 });
+    await bp.waitForFunction(() => window.__native.ads.calls.filter((c) => c[0] === 'showBanner').length === 5, null, { timeout: 5000 });
+    await bp.evaluate(() => { window.__native.ads.reject = false; });
+    await waitAd(true);
+    log('B: 読み込みに失敗したり断られたりしたら、少し待ってから頼み直す');
     // Pro などで広告なしになったら、バナーを消す
     await bp.evaluate(() => {
       const k = 'daigaku-note.perks';

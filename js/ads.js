@@ -53,8 +53,8 @@ export function unitFor(plat, test) {
 /** 改定のお知らせの文。施行の前と後で言い方を変える */
 export function noticeText(now = Date.now()) {
   return now < ADS_POLICY_DATE
-    ? '12月8日から利用規約とプライバシーポリシーを改定し、無料のプランとログインしていないときは、本棚の画面の下に広告を表示します。'
-    : '12月8日に利用規約とプライバシーポリシーを改定し、無料のプランとログインしていないときは、本棚の画面の下に広告を表示するようになりました。';
+    ? '12月8日から利用規約とプライバシーポリシーを改定し、無料のプランの場合と、ログインしていない場合は、本棚の画面の下に広告を表示します。'
+    : '12月8日に利用規約とプライバシーポリシーを改定し、無料のプランの場合と、ログインしていない場合は、本棚の画面の下に広告を表示するようになりました。';
 }
 
 const store = {
@@ -72,6 +72,9 @@ let retryTimer = 0;
 let queue = Promise.resolve();
 let scheduled = false;
 let noticeTimer = 0;
+let noticeTried = false; // この起動でお知らせを出したか(上書きされたら、次に起動したときにもう一度)
+let wantSince = 0; // 広告を出してよい様子になった時刻
+const SETTLE_MS = 800; // 本棚に戻ってから広告を頼むまで待つ時間(本棚とノートを行き来するたびに頼まないように)
 
 const plugin = () => (isNative ? globalThis.Capacitor?.Plugins?.AdMob : undefined);
 
@@ -89,7 +92,7 @@ export function init(o) {
   // 本棚・ノート・ログインの画面の切り替えと、ダイアログの開け閉め、メニュー(body の直下に足す .pop)を見張る。
   // ノートの中の変化(線・ページ)は見ない(書いている間に余計な仕事をしないように)
   const mo = new MutationObserver(schedule);
-  for (const id of ['library', 'auth', 'editor']) {
+  for (const id of ['library', 'auth', 'editor', 'toast']) { // toast: ほかの知らせが消えたら、改定のお知らせを出す
     const el = document.getElementById(id);
     if (el) mo.observe(el, { attributes: true, attributeFilter: ['hidden'] });
   }
@@ -144,6 +147,8 @@ async function apply() {
   const want = shouldShow(s);
   if (shouldShow({ ...s, hasUnit: true })) notice(); // 広告の ID を入れる前のバージョンから知らせておく
   const gone = s.adFree || !s.hasUnit; // もう出さない(バナーを捨てる)
+  if (!want) wantSince = 0;
+  else if (!wantSince) wantSince = Date.now();
   if (want) {
     if (state === 'hidden') {
       state = 'shown';
@@ -151,7 +156,8 @@ async function apply() {
       await ad.resumeBanner().catch(async () => { await remove(ad); await show(ad); });
     } else if (state === 'off') {
       const wait = failedAt + (Number(store.get('kakitame.adsRetryMs')) || RETRY_MS) - Date.now();
-      if (wait > 0) { clearTimeout(retryTimer); retryTimer = setTimeout(schedule, wait); return; }
+      const settle = wantSince + SETTLE_MS - Date.now();
+      if (wait > 0 || settle > 0) { clearTimeout(retryTimer); retryTimer = setTimeout(schedule, Math.max(wait, settle)); return; }
       await show(ad);
     }
   } else if (state === 'loading' || (gone && state !== 'off')) {
@@ -173,7 +179,13 @@ async function show(ad) {
   }
   state = 'loading';
   width = innerWidth;
-  await ad.showBanner({ adId: unit.id, adSize: 'ADAPTIVE_BANNER', position: 'BOTTOM_CENTER', margin: 0, npa: true, isTesting: unit.testing });
+  try {
+    await ad.showBanner({ adId: unit.id, adSize: 'ADAPTIVE_BANNER', position: 'BOTTOM_CENTER', margin: 0, npa: true, isTesting: unit.testing });
+  } catch (err) {
+    // 断られた(前のバナーの片づけが終わっていないなど)。届く・失敗の知らせは来ないので、失敗として頼み直す
+    if (state === 'loading') await failed();
+    throw err;
+  }
 }
 
 async function remove(ad) {
@@ -209,15 +221,18 @@ async function resized() {
 
 // 広告を出す対象の人に一度だけ、広告を出すようになることと、規約・プライバシーポリシーの改定を知らせる。
 // 規約・ポリシーの「変えるときは事前にアプリ内でお知らせ」のため、広告の ID が空のバージョンでも出す。
-// トーストは次の表示で上書きされるので、しばらく出たまま(か「詳しく」を押した)ときだけ「知らせた」と覚える
+// トーストは次の表示で上書きされるので、しばらく出たまま(か「詳しく」を押した)ときだけ「知らせた」と覚える。
+// 上書きされたら、次に起動したときにもう一度出す
 function notice() {
-  if (store.get(NOTICE_KEY) || noticeTimer) return;
+  if (store.get(NOTICE_KEY) || noticeTried) return;
+  const t = document.getElementById('toast');
+  if (t && !t.hidden) return; // ほかの知らせ(元に戻すなど)を消さない。次に画面が変わったときに出す
+  noticeTried = true;
   const text = noticeText();
   const done = () => { clearTimeout(noticeTimer); store.set(NOTICE_KEY, '1'); };
   opts?.toast?.(text, 12000, { label: '詳しく', run: () => { done(); opts.openDoc?.('privacy.html#ads'); } });
   noticeTimer = setTimeout(() => {
     const t = document.getElementById('toast');
     if (t && !t.hidden && document.getElementById('toast-msg')?.textContent === text) done();
-    noticeTimer = 0; // 上書きされていたら、次に本棚を出したときにもう一度
   }, 6000);
 }
