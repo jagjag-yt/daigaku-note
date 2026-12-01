@@ -1,5 +1,5 @@
 // 拡大したときの PDF: 全体のキャンバスが上限で粗くなる拡大率では、見えている所だけを細かく描いたキャンバスが重なるか。
-// (この画面の大きさでは、幅に合わせた拡大率でも上限にかかるので、そのときから重なる)
+// 幅に合わせた拡大率では、上限で少し粗くなるだけなので重ねない
 // 縮めたら外れるか。
 //   URL=http://localhost:8124/ node test/pdf-detail.cjs [画像の出力先の接頭辞]
 // pdf-lib は vendor の UMD を使う
@@ -42,7 +42,7 @@ global.self = global; const PDFLib = (0, eval)(fs.readFileSync(path.join(__dirna
   await page.waitForTimeout(1500);
   res.back = await info();
   console.log(JSON.stringify(res), errs);
-  const ok = res.zoomed.detail && res.zoomed.detail[0] > 1000 && res.scrolled.detail && res.scrolled.detail[3] !== res.zoomed.detail[3] && !res.back.detail && !errs.length;
+  const ok = !res.fit.detail && res.zoomed.detail && res.zoomed.detail[0] > 1000 && res.scrolled.detail && res.scrolled.detail[3] !== res.zoomed.detail[3] && !res.back.detail && !errs.length;
   console.log(ok ? 'OK' : 'NG');
   await b.close();
   process.exit(ok ? 0 : 1);

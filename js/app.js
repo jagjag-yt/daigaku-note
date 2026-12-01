@@ -6,7 +6,7 @@ import { isColor } from './validate.js';
 import { drawStroke, recognizeShape, strokeInLasso, geometry, strokeSvg, pointInPolygon, smoothStrength } from './ink.js';
 import { isItem, itemSvg, drawItem, itemInLasso, onImageReady, releaseImages, imageElement, itemRect, cornerPts, textHeight, fontFamily, fontOf, LINE_HEIGHT } from './items.js';
 import { TEMPLATES, SIZES, PAPERS, templatePrims, sizeById, paperColor } from './templates.js';
-import { importPdf, renderPdfPage, exportPdf, sha256, imageToPdf } from './pdf.js';
+import { importPdf, renderPdfPage, cancelPdfRender, exportPdf, sha256, imageToPdf } from './pdf.js';
 import { buildSyncFile, importSyncFile } from './sync.js';
 import * as search from './search.js';
 import * as dav from './webdav.js';
@@ -2550,7 +2550,7 @@ function onIntersect(entries) {
 }
 
 function releaseView(v) {
-  v.holder.task?.cancel?.();
+  cancelPdfRender(v.holder);
   dropDetail(v);
   v.bg.width = v.bg.height = 0; // メモリを返す
   v.tpl.innerHTML = v.strokes.innerHTML = v.live.innerHTML = '';
@@ -2574,9 +2574,13 @@ function paintView(v) {
 
 function paintBg(v) {
   const bg = bgOf(v.pg);
-  v.holder.task?.cancel?.();
-  // 背景を変えた・回したときは、前の背景を細かく描いた絵を外す(拡大率だけ変えたときは、描き直すまで残す)
-  if (v.detail && !(bg?.type === 'pdf' && v.detail.key.endsWith(`|${bg.hash}|${bg.page}|${bg.rot || 0}`))) dropDetail(v);
+  cancelPdfRender(v.holder);
+  const holder = v.holder = {};
+  // 背景を変えた・回したときは、前の背景の絵を残さない(拡大率だけ変えたときは、描き直すまで残す)
+  const bgKey = bg?.type === 'pdf' ? `${bg.hash}|${bg.page}|${bg.rot || 0}` : '';
+  const sameBg = v.bgKey === bgKey;
+  v.bgKey = bgKey;
+  if (!sameBg) dropDetail(v);
   v.bgZoom = S.zoom;
   if (bg && bg.type === 'pdf') {
     v.el.style.background = '';
@@ -2585,7 +2589,7 @@ function paintBg(v) {
     const [w, h] = canvasSize(v);
     // 拡大率を変えて描き直すときは、描き終わるまで前の絵を(引き伸ばして)出しておき、白く光らないようにする。
     // 初めて描くときだけ、先に白い紙を出す
-    const first = !c.width;
+    const first = !c.width || !sameBg;
     if (first) {
       [c.width, c.height] = [w, h];
       const ctx = c.getContext('2d');
@@ -2594,8 +2598,8 @@ function paintBg(v) {
     }
     const off = first ? c : document.createElement('canvas');
     if (!first) [off.width, off.height] = [w, h];
-    renderPdfPage(off, bg.hash, bg.page, v.holder, bg.rot || 0).then((done) => {
-      if (!done || !v.ready) { if (off !== c) off.width = off.height = 0; return; }
+    renderPdfPage(off, bg.hash, bg.page, holder, bg.rot || 0).then((done) => {
+      if (!done || !v.ready || v.holder !== holder) { if (off !== c) off.width = off.height = 0; return; }
       if (off !== c) {
         [c.width, c.height] = [w, h];
         c.getContext('2d').drawImage(off, 0, 0);
@@ -2604,7 +2608,9 @@ function paintBg(v) {
       if (S.zw && S.zw.pageId === v.pg.id) zwPaintBg();
       scheduleDetail();
     }).catch((e) => {
-      if (off !== c) { [c.width, c.height] = [w, h]; off.width = off.height = 0; }
+      if (off !== c) off.width = off.height = 0;
+      if (v.holder !== holder || !v.ready) return;
+      if (off !== c) [c.width, c.height] = [w, h];
       const ctx = c.getContext('2d');
       ctx.fillStyle = '#999';
       ctx.font = `${14 * c.width / v.pg.w}px sans-serif`;
@@ -2630,8 +2636,9 @@ function scheduleDetail() {
   detailTimer = setTimeout(paintDetails, 180);
 }
 function dropDetail(v) {
+  cancelPdfRender(v.dholder); // 描いている途中のものも取りやめる
+  v.dholder = null;
   if (!v.detail) return;
-  v.dholder?.task?.cancel?.();
   v.detail.c.width = v.detail.c.height = 0;
   v.detail.c.remove();
   v.detail = null;
@@ -2643,8 +2650,9 @@ function paintDetails() {
   const dpr = window.devicePixelRatio || 1;
   for (const v of S.views.values()) {
     const bg = bgOf(v.pg);
-    // 全体のキャンバスで足りているとき(上限にかからない拡大率)は重ねない
-    if (!v.ready || !v.visible || bg?.type !== 'pdf' || canvasSize(v)[0] >= Math.round(v.pg.w * S.zoom * dpr) - 1) { dropDetail(v); continue; }
+    // 全体のキャンバスでほぼ足りているとき(上限で少し粗くなるだけ、8割以上の細かさ)は重ねない。
+    // 大きい iPad で幅に合わせたときのように、ほとんど変わらないのに描き直しが増えるのを避ける
+    if (!v.ready || !v.visible || bg?.type !== 'pdf' || canvasSize(v)[0] >= v.pg.w * S.zoom * dpr * 0.8) { dropDetail(v); continue; }
     const r = v.el.getBoundingClientRect();
     const m = 0.15 * Math.max(sr.width, sr.height); // 少し動かしてもすぐぼやけないよう、まわりも描く
     const x0 = Math.max(0, sr.left - r.left - m), x1 = Math.min(r.width, sr.right - r.left + m);
@@ -2663,10 +2671,11 @@ function paintDetails() {
     c.className = 'detail';
     c.width = w; c.height = h;
     Object.assign(c.style, { left: part.x0 * 100 + '%', top: part.y0 * 100 + '%', width: (part.x1 - part.x0) * 100 + '%', height: (part.y1 - part.y0) * 100 + '%' });
-    v.dholder?.task?.cancel?.();
+    cancelPdfRender(v.dholder);
     const holder = v.dholder = {};
     renderPdfPage(c, bg.hash, bg.page, holder, bg.rot || 0, part).then((done) => {
-      if (!done || v.dholder !== holder || !v.ready || S.zoom + '|' + bg.hash + '|' + bg.page + '|' + (bg.rot || 0) !== key) { c.width = c.height = 0; return; }
+      const nb = bgOf(v.pg); // 描いている間に背景を変えていたら使わない
+      if (!done || v.dholder !== holder || !v.ready || nb?.type !== 'pdf' || `${S.zoom}|${nb.hash}|${nb.page}|${nb.rot || 0}` !== key) { c.width = c.height = 0; return; }
       // 描き終えてから差し替える(描いている途中の白い絵を見せない)
       const old = v.detail;
       v.bg.after(c);
@@ -3430,6 +3439,8 @@ function bindInput() {
     else hideEraserRing();
   });
   sc.addEventListener('pointerleave', () => { if (!active) hideEraserRing(); });
+  // 指で触れたら、近づけていたペンの印は消す(ペンが離れたことが届かない機器のため)
+  sc.addEventListener('pointerdown', (e) => { if (e.pointerType === 'touch' && !(active && active.kind === 'erase')) hideEraserRing(); }, true);
   sc.addEventListener('pointerup', onUp);
   sc.addEventListener('pointercancel', onUp);
   sc.addEventListener('wheel', (e) => {
@@ -5078,6 +5089,7 @@ function bindAddDialog() {
 let scrollFrame = 0, indTimer = 0, curPageId = null;
 function onScroll() {
   if (S.note) scheduleDetail();
+  if (!active) hideEraserRing(); // 画面に固定した印は、スクロールしたら外す(次に近づけたときにまた出る)
   if (scrollFrame || !S.note) return;
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0;

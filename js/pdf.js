@@ -97,6 +97,13 @@ async function loadDoc(hash) {
   return docCache.get(hash);
 }
 
+// renderPdfPage を取りやめる。PDF を読み込んでいる途中(描き始める前)でも効く
+export function cancelPdfRender(holder) {
+  if (!holder) return;
+  holder.cancelled = true;
+  holder.task?.cancel?.();
+}
+
 // 背景用キャンバスに PDF のページを描く。task.cancel() で中断できる。描き終えたら true、中断したら false。
 // rot: ページを回したときの、元の PDF の向きに足す角度(90 の倍数)
 // part: ページの一部だけを描くとき、その範囲(ページの幅・高さに対する割合 { x0, y0, x1, y1 })。
@@ -104,6 +111,7 @@ async function loadDoc(hash) {
 export async function renderPdfPage(canvas, hash, pageNo, holder, rot = 0, part = null) {
   const doc = await loadDoc(hash);
   const page = await doc.getPage(pageNo);
+  if (holder?.cancelled) return false; // 描き始める前に取りやめた(cancelPdfRender)
   const rotation = (((page.rotate || 0) + rot) % 360 + 360) % 360;
   const vp1 = page.getViewport({ scale: 1, rotation });
   const fw = part ? part.x1 - part.x0 : 1;
