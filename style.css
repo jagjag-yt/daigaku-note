@@ -267,6 +267,7 @@ a.cover:active { transform: scale(.98); }
   flex: none;
 }
 .page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.page canvas.detail { inset: auto; pointer-events: none; } /* 拡大したときに見えている所だけ細かく描いた PDF(位置と大きさは JS で割合で置く) */
 .page svg.ink { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; cursor: crosshair; }
 .page svg.ink .marker { opacity: .38; mix-blend-mode: multiply; }
 .page svg.ink .pencil { opacity: .78; }
@@ -862,3 +863,7 @@ body:has(#editor.tb-bottom:not([hidden])) #toast { bottom: calc(72px + var(--sa-
    バナーはホームバーなどの上に置かれるので、--sa-bottom も足す */
 html.ad-on #library { padding-bottom: calc(var(--ad-h, 0px) + var(--sa-bottom)); }
 html.ad-on body:has(#library:not([hidden])) #toast { bottom: calc(var(--ad-h, 0px) + var(--sa-bottom) + 24px); }
+
+/* 消しゴムの丸い印(消す範囲)。白いふちで、暗い紙や PDF の上でも見えるようにする */
+.eraser-ring { position: fixed; left: 0; top: 0; z-index: 7; box-sizing: border-box; border-radius: 50%; border: 1.5px solid rgba(31, 41, 55, .7); box-shadow: 0 0 0 1px rgba(255, 255, 255, .85), inset 0 0 0 1px rgba(255, 255, 255, .85); background: rgba(255, 255, 255, .18); pointer-events: none; will-change: transform; }
+.eraser-ring[hidden] { display: none; }
