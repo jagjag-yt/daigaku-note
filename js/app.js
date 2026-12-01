@@ -3571,6 +3571,8 @@ function pagePoint(v, e) {
 function onDown(e) {
   if (!S.note) return;
   if (e.pointerType === 'touch' && !e.zw) fingerAt.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: performance.now() });
+  // ペンでボタンを押した: 先に触れていた手のひらの操作(選んだものを動かしている途中など)はやめる
+  if (e.pointerType === 'pen' && fingerActive()) dropFingerAction();
   if (e.target.closest('.sel-bar, .paste-chip, .text-editor')) return;
   hidePasteChip();
   // 書いている途中のテキストボックスの外をペン・マウスで押したら、そこで書き終える(その押した操作は使わない)。
@@ -3766,7 +3768,7 @@ function onMove(e) {
   if (a.kind === 'erase') showEraserRing(e);
   if (a.kind === 'laser') requestLive(() => laserPaint(a));
   if (a.kind === 'lasso') requestLive(() => paintLive(a.v, lassoSvg(a.poly)));
-  if (a.kind === 'move') requestLive(() => { paintInk(a.v, null, { ids: S.sel.ids, dx: a.dx, dy: a.dy }); drawSelection(a.dx, a.dy); });
+  if (a.kind === 'move') requestLive(() => { if (!S.sel) return; paintInk(a.v, null, { ids: S.sel.ids, dx: a.dx, dy: a.dy }); drawSelection(a.dx, a.dy); });
   if (a.kind === 'shape') requestLive(() => { const d = shapeData(a); paintLive(a.v, d ? strokeSvg('live', d, geometry(d)) : ''); });
   if (a.kind === 'scale' || a.kind === 'rotate') requestLive(() => previewTransform(a.v, a.m, a.kind === 'rotate' ? `${a.deg || 0}°` : ''));
 }
@@ -4041,6 +4043,7 @@ async function onUp(e) {
     return;
   }
   if (a.kind === 'move') {
+    if (!S.sel) { paintInk(a.v); return; } // 動かしている間に選択が外れた(削除・切り取りなど)
     // 途中で入力が取り消されたとき(iPad が手のひらと判断したときなど)は、動かさないで元に戻す
     if (e.type === 'pointercancel') { paintInk(a.v); drawSelection(); return; }
     // 指で軽く押しただけ(指はペンより揺れるので、画面上で 10px 未満): 動かさない。テープならめくる

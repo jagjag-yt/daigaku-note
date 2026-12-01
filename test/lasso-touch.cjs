@@ -31,7 +31,8 @@ const { chromium } = require('playwright');
   await page.waitForTimeout(800); // 手のひらとみなす時間を過ぎてから指で触る
   const res = {};
   res.selected = await page.locator('.sel-box').count();
-  const pos = () => page.evaluate(() => { const b = document.querySelector('.sel-box'); if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; });
+  // 枠のページの中での位置(スクロールの慣性に左右されない)
+  const pos = () => page.evaluate(() => { const b = document.querySelector('.sel-box'); if (!b) return null; return [Math.round(parseFloat(b.style.left)), Math.round(parseFloat(b.style.top))]; });
   const top = () => page.evaluate(() => document.querySelector('#scroller').scrollTop);
   // 枠の真ん中(run に渡すずれ)
   const mid = () => page.evaluate(({ x, y }) => { const r = document.querySelector('.sel-box').getBoundingClientRect(); return [Math.round(r.left + r.width / 2 - x), Math.round(r.top + r.height / 2 - y)]; }, { x, y });
@@ -45,6 +46,7 @@ const { chromium } = require('playwright');
   const s1 = await top();
   await run([['pointerdown', 4, 'touch', 300, 300, 20], ...Array.from({ length: 8 }, (_, i) => ['pointermove', 4, 'touch', 300, 300 - (i + 1) * 10, 15]), ['pointerup', 4, 'touch', 300, 220, 300]]);
   res.scrollOutside = (await top()) - s1;
+  await page.waitForTimeout(800); // スクロールの慣性が止まるまで待つ
   res.stillSelected = await page.locator('.sel-box').count();
   // 指で軽く押しただけ(少し揺れても)では動かない
   const pt = await pos();
