@@ -180,7 +180,9 @@ async function show(ad) {
   state = 'loading';
   width = innerWidth;
   try {
-    await ad.showBanner({ adId: unit.id, adSize: 'ADAPTIVE_BANNER', position: 'BOTTOM_CENTER', margin: 0, npa: true, isTesting: unit.testing });
+    // 返事がないまま止まると、ほかの判断も進まなくなるので、15秒で失敗として扱う
+    const call = ad.showBanner({ adId: unit.id, adSize: 'ADAPTIVE_BANNER', position: 'BOTTOM_CENTER', margin: 0, npa: true, isTesting: unit.testing });
+    await Promise.race([call, new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15_000))]);
   } catch (err) {
     // 断られた(前のバナーの片づけが終わっていないなど)。届く・失敗の知らせは来ないので、失敗として頼み直す
     if (state === 'loading') await failed();
@@ -196,6 +198,7 @@ async function remove(ad) {
 
 // 広告が届いて画面に出た
 async function loaded() {
+  if (state === 'off') { await plugin().removeBanner(); return; } // 取り消したはずのバナーが届いた(念のため片づける)
   if (state !== 'loading') return;
   failedAt = 0;
   state = 'shown';
