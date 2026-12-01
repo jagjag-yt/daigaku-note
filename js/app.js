@@ -3419,6 +3419,9 @@ function bindInput() {
   // iPad Safari: Apple Pencil でスクロールしないようにする
   sc.addEventListener('touchstart', (e) => {
     noteForce(e);
+    // 選んだものの「切り取り」などのボタン・貼り付けのボタンは、ペンでも押せるようにする
+    // (touchstart を止めると、iPad ではボタンを押したこと(click)が届かない)
+    if (e.target.closest?.('.sel-bar, .paste-chip')) return;
     if ([...e.touches].some((t) => t.touchType === 'stylus') || palmRecent()) e.preventDefault();
   }, { passive: false });
   sc.addEventListener('touchmove', (e) => { noteForce(e); if (active || touches.size) e.preventDefault(); }, { passive: false });
@@ -3580,9 +3583,9 @@ function onDown(e) {
   if (isTouch && fingerToGesture(e)) return gestureDown(e);
   // ペンで書いている最中・直後の指は手のひらとみなして無視する
   if (isTouch && palmRecent()) return;
-  // 指でも、投げ縄で選んだ枠のつまみはつかめるようにする(つまみ以外は今までどおりスクロール)
-  const onHandle = isTouch && S.tool === 'lasso' && S.sel && e.target.closest?.('.sel-h');
-  if (isTouch && !fingerDraws() && !onHandle) return gestureDown(e);
+  // 指でも、投げ縄で選んだものは動かせる・枠のつまみはつかめるようにする(枠の外は今までどおりスクロール)
+  const onSel = isTouch && S.tool === 'lasso' && S.sel && (e.target.closest?.('.sel-h') || inSelection(e));
+  if (isTouch && !fingerDraws() && !onSel) return gestureDown(e);
   if (isTouch && touches.size) return gestureDown(e); // 2本指のスクロール・拡大の途中に、ほかの指が触れた
   if (e.pointerType === 'pen') {
     // 手のひらを先に置いていた場合: 指の操作(スクロール・ズーム)を止める
@@ -3658,7 +3661,7 @@ function onDown(e) {
         active = { id: e.pointerId, v, kind: 'scale', ax, ay, d0: Math.max(1, Math.hypot(x - ax, y - ay)), m: TF.IDENTITY };
       }
       document.querySelector('.sel-box')?.classList.add('busy');
-    } else if (b && x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1) {
+    } else if (b && (isTouch ? inSelection(e) : x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1)) { // 指は少し広めにつかめる
       active = { id: e.pointerId, v, kind: 'move', sx: x, sy: y, dx: 0, dy: 0 };
     } else {
       clearSelection();
@@ -4629,6 +4632,16 @@ function drawSelection(dx = 0, dy = 0) {
   const left = (b.x0 + dx) * z, pw = v.el.clientWidth, bw = bar.offsetWidth;
   if (left + bw > pw - 4) bar.style.left = Math.max(-left + 4, pw - 4 - left - bw) + 'px';
   if (left < 4) bar.style.left = 4 - left + 'px';
+}
+
+// 押した所が、選んでいる枠の中か(指で動かすときに使う。細い線だけを選んだときもつかめるよう、少し広めに見る)
+function inSelection(e) {
+  const b = S.sel?.box, pageEl = e.target.closest?.('.page');
+  if (!b || !pageEl || pageEl.dataset.id !== S.sel.pageId) return false;
+  const v = S.views.get(S.sel.pageId);
+  if (!v || !v.ready) return false;
+  const [x, y] = pagePoint(v, e), m = 12 / S.zoom;
+  return x >= b.x0 - m && x <= b.x1 + m && y >= b.y0 - m && y <= b.y1 + m;
 }
 
 function selLabel() {
