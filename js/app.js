@@ -1793,6 +1793,7 @@ function setTool(t) {
   closePopover();
   if ((t === 'eraser' || t === 'laser') && S.tool !== t) S.prevTool = S.tool;
   S.tool = t;
+  if (t !== 'eraser') hideEraserRing();
   savePrefs();
   refreshToolbar();
 }
@@ -2475,23 +2476,43 @@ function layoutPages() {
   // PDF の背景は拡大率が決まってから描き直す(SVG はそのままで滑らか)
   clearTimeout(bgTimer);
   bgTimer = setTimeout(() => { for (const v of S.views.values()) if (v.visible && v.bgZoom !== S.zoom) paintBg(v); }, 250);
+  scheduleDetail();
   drawSelection();
   if (S.zw) zwPlace();
   styleTextEditor(); // 書いている途中のテキストボックスも拡大率に合わせる
   refreshToolbar();
 }
 
-function setZoom(z, focus) {
+// 拡大率を変える。focus(#scroller の中の位置。省略すると真ん中)の下にあるページの点を、同じ画面の位置に残す。
+// ページのまわりの余白や、幅の狭いページを真ん中に寄せる分は拡大率に比例しないので、スクロールの量を
+// 拡大率の比で計算するとずれる(指を離したときに画面が跳ねていた)。ページの位置を測り直して合わせる。
+// before: ページの位置を測ったあと、大きさを変える前にすること(指で拡大した途中の見た目を外すなど)
+function setZoom(z, focus, before) {
   z = clampZoom(z);
-  const sc = $('#scroller');
+  const sc = $('#scroller'), sr = sc.getBoundingClientRect();
   const fx = focus ? focus.x : sc.clientWidth / 2;
   const fy = focus ? focus.y : sc.clientHeight / 2;
+  const X = sr.left + fx, Y = sr.top + fy;
+  // 基準にするページ: その点を含むページ、なければいちばん近いページ
+  let anchor = null, best = Infinity;
+  for (const v of S.views.values()) {
+    const r = v.el.getBoundingClientRect();
+    const d = Math.hypot(Math.max(r.left - X, 0, X - r.right), Math.max(r.top - Y, 0, Y - r.bottom));
+    if (d < best && r.width > 0) { best = d; anchor = { el: v.el, u: (X - r.left) / r.width, w: (Y - r.top) / r.height }; }
+  }
   const cx = (sc.scrollLeft + fx) / S.zoom, cy = (sc.scrollTop + fy) / S.zoom;
+  before?.();
   S.zoom = z;
   S.fit = Math.abs(z - fitZoom()) < 0.005;
   layoutPages();
-  sc.scrollLeft = cx * z - fx;
-  sc.scrollTop = cy * z - fy;
+  if (anchor) {
+    const r = anchor.el.getBoundingClientRect();
+    sc.scrollLeft += r.left + anchor.u * r.width - X;
+    sc.scrollTop += r.top + anchor.w * r.height - Y;
+  } else {
+    sc.scrollLeft = cx * z - fx;
+    sc.scrollTop = cy * z - fy;
+  }
 }
 
 // 表示を作り直しても、今見ているページの同じ場所(ページの何割目か)に戻す
@@ -2530,6 +2551,7 @@ function onIntersect(entries) {
 
 function releaseView(v) {
   v.holder.task?.cancel?.();
+  dropDetail(v);
   v.bg.width = v.bg.height = 0; // メモリを返す
   v.tpl.innerHTML = v.strokes.innerHTML = v.live.innerHTML = '';
   v.els.clear();
@@ -2553,16 +2575,37 @@ function paintView(v) {
 function paintBg(v) {
   const bg = bgOf(v.pg);
   v.holder.task?.cancel?.();
+  // 背景を変えた・回したときは、前の背景を細かく描いた絵を外す(拡大率だけ変えたときは、描き直すまで残す)
+  if (v.detail && !(bg?.type === 'pdf' && v.detail.key.endsWith(`|${bg.hash}|${bg.page}|${bg.rot || 0}`))) dropDetail(v);
   v.bgZoom = S.zoom;
   if (bg && bg.type === 'pdf') {
     v.el.style.background = '';
     v.tpl.innerHTML = '';
     const c = v.bg;
-    [c.width, c.height] = canvasSize(v);
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, c.width, c.height);
-    renderPdfPage(c, bg.hash, bg.page, v.holder, bg.rot || 0).then(() => { if (S.zw && S.zw.pageId === v.pg.id) zwPaintBg(); }).catch((e) => {
+    const [w, h] = canvasSize(v);
+    // 拡大率を変えて描き直すときは、描き終わるまで前の絵を(引き伸ばして)出しておき、白く光らないようにする。
+    // 初めて描くときだけ、先に白い紙を出す
+    const first = !c.width;
+    if (first) {
+      [c.width, c.height] = [w, h];
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, w, h);
+    }
+    const off = first ? c : document.createElement('canvas');
+    if (!first) [off.width, off.height] = [w, h];
+    renderPdfPage(off, bg.hash, bg.page, v.holder, bg.rot || 0).then((done) => {
+      if (!done || !v.ready) { if (off !== c) off.width = off.height = 0; return; }
+      if (off !== c) {
+        [c.width, c.height] = [w, h];
+        c.getContext('2d').drawImage(off, 0, 0);
+        off.width = off.height = 0; // メモリを返す
+      }
+      if (S.zw && S.zw.pageId === v.pg.id) zwPaintBg();
+      scheduleDetail();
+    }).catch((e) => {
+      if (off !== c) { [c.width, c.height] = [w, h]; off.width = off.height = 0; }
+      const ctx = c.getContext('2d');
       ctx.fillStyle = '#999';
       ctx.font = `${14 * c.width / v.pg.w}px sans-serif`;
       ctx.fillText(e.message, 20, 40);
@@ -2572,6 +2615,64 @@ function paintBg(v) {
     v.el.style.background = paperColor(bg);
     v.tpl.innerHTML = templateSvg(bg, v.pg.w, v.pg.h);
     if (S.zw && S.zw.pageId === v.pg.id) zwPaintBg();
+  }
+}
+
+// ---------- 拡大したときの PDF の細かい描き直し ----------
+// 背景の PDF は、ページ全体を1枚のキャンバスに描いている。iPad の上限があるので大きさに天井があり、
+// 大きく拡大すると文字がぼやける。そのときは、見えている所(と少しの余白)だけを画面の細かさで描いた
+// キャンバスを上に重ねる。位置と大きさはページに対する割合で置くので、拡大や移動の途中でもずれない
+// (描き直すまでは少しぼやけるだけ)。スクロールや拡大が止まってから描き直す
+const DETAIL_MAX_PX = 8_000_000; // 重ねるキャンバスの上限(画面1枚分より大きい)
+let detailTimer = 0;
+function scheduleDetail() {
+  clearTimeout(detailTimer);
+  detailTimer = setTimeout(paintDetails, 180);
+}
+function dropDetail(v) {
+  if (!v.detail) return;
+  v.dholder?.task?.cancel?.();
+  v.detail.c.width = v.detail.c.height = 0;
+  v.detail.c.remove();
+  v.detail = null;
+}
+function paintDetails() {
+  if (!S.note) return;
+  if (pinch) return scheduleDetail(); // 指で拡大している途中は待つ
+  const sc = $('#scroller'), sr = sc.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  for (const v of S.views.values()) {
+    const bg = bgOf(v.pg);
+    // 全体のキャンバスで足りているとき(上限にかからない拡大率)は重ねない
+    if (!v.ready || !v.visible || bg?.type !== 'pdf' || canvasSize(v)[0] >= Math.round(v.pg.w * S.zoom * dpr) - 1) { dropDetail(v); continue; }
+    const r = v.el.getBoundingClientRect();
+    const m = 0.15 * Math.max(sr.width, sr.height); // 少し動かしてもすぐぼやけないよう、まわりも描く
+    const x0 = Math.max(0, sr.left - r.left - m), x1 = Math.min(r.width, sr.right - r.left + m);
+    const y0 = Math.max(0, sr.top - r.top - m), y1 = Math.min(r.height, sr.bottom - r.top + m);
+    if (x1 - x0 < 1 || y1 - y0 < 1) { dropDetail(v); continue; }
+    const part = { x0: x0 / r.width, y0: y0 / r.height, x1: x1 / r.width, y1: y1 / r.height };
+    const key = `${S.zoom}|${bg.hash}|${bg.page}|${bg.rot || 0}`;
+    // 今の絵が同じ拡大率で、見えている所を覆っていれば描き直さない
+    const d = v.detail;
+    const view = { x0: Math.max(0, sr.left - r.left) / r.width, y0: Math.max(0, sr.top - r.top) / r.height, x1: Math.min(r.width, sr.right - r.left) / r.width, y1: Math.min(r.height, sr.bottom - r.top) / r.height };
+    if (d && d.key === key && d.part.x0 <= view.x0 + 1e-6 && d.part.y0 <= view.y0 + 1e-6 && d.part.x1 >= view.x1 - 1e-6 && d.part.y1 >= view.y1 - 1e-6) continue;
+    let w = (x1 - x0) * dpr, h = (y1 - y0) * dpr;
+    const k = Math.min(1, Math.sqrt(DETAIL_MAX_PX / (w * h)));
+    w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+    const c = document.createElement('canvas');
+    c.className = 'detail';
+    c.width = w; c.height = h;
+    Object.assign(c.style, { left: part.x0 * 100 + '%', top: part.y0 * 100 + '%', width: (part.x1 - part.x0) * 100 + '%', height: (part.y1 - part.y0) * 100 + '%' });
+    v.dholder?.task?.cancel?.();
+    const holder = v.dholder = {};
+    renderPdfPage(c, bg.hash, bg.page, holder, bg.rot || 0, part).then((done) => {
+      if (!done || v.dholder !== holder || !v.ready || S.zoom + '|' + bg.hash + '|' + bg.page + '|' + (bg.rot || 0) !== key) { c.width = c.height = 0; return; }
+      // 描き終えてから差し替える(描いている途中の白い絵を見せない)
+      const old = v.detail;
+      v.bg.after(c);
+      v.detail = { c, key, part };
+      if (old) { old.c.width = old.c.height = 0; old.c.remove(); }
+    }).catch(() => { c.width = c.height = 0; });
   }
 }
 
@@ -2943,6 +3044,8 @@ function zwEvent(e, v) {
       zw: true, type: ev.type, pointerId: ev.pointerId, pointerType: ev.pointerType, pressure: ev.pressure, button: ev.button, buttons: ev.buttons,
       timeStamp: ev.timeStamp, tiltX: ev.tiltX, tiltY: ev.tiltY, shiftKey: ev.shiftKey,
       clientX: r.left + px * S.zoom, clientY: r.top + py * S.zoom, target: v.el,
+      // 本当に触れている画面上の位置と、拡大ウインドウでの見え方の倍率(消しゴムの丸い印に使う)
+      rawX: ev.clientX, rawY: ev.clientY, zwScale: pad.width / S.zw.w / S.zoom,
       preventDefault() {}, stopPropagation() {},
     };
   };
@@ -3266,6 +3369,7 @@ const fingerAt = new Map();
 function dropFingerAction() {
   const a = active;
   active = null;
+  hideEraserRing();
   cancelAnimationFrame(liveFrame);
   clearTimeout(a.holdTimer);
   if (a.v) { paintLive(a.v, ''); paintInk(a.v); }
@@ -3319,6 +3423,13 @@ function bindInput() {
   document.addEventListener('pointerdown', notePen, true);
   sc.addEventListener('pointerdown', onDown);
   sc.addEventListener('pointermove', onMove);
+  // 消しゴムを選んでいるときは、ペン(ホバーできる iPad)やマウスを近づけただけでも消す範囲の円を見せる
+  sc.addEventListener('pointermove', (e) => {
+    if (active || e.pointerType === 'touch') return;
+    if (S.tool === 'eraser' && e.target.closest?.('.page') && !e.target.closest('.page-foot')) showEraserRing(e);
+    else hideEraserRing();
+  });
+  sc.addEventListener('pointerleave', () => { if (!active) hideEraserRing(); });
   sc.addEventListener('pointerup', onUp);
   sc.addEventListener('pointercancel', onUp);
   sc.addEventListener('wheel', (e) => {
@@ -3517,6 +3628,7 @@ function onDown(e) {
   }
   if (eraser) {
     active = { id: e.pointerId, v, kind: 'erase', hits: new Set(), cut: S.eraser.mode !== 'stroke' ? new Map() : null, byTool: S.tool === 'eraser' };
+    showEraserRing(e);
     eraseAt(e);
   } else if (S.tool === 'text' || S.tool === 'sticky') {
     // 離したときに、押した所へ文字を打つ・付箋を貼る(動かしたら何もしない)
@@ -3633,6 +3745,7 @@ function onMove(e) {
       a.dy = y - a.sy;
     }
   }
+  if (a.kind === 'erase') showEraserRing(e);
   if (a.kind === 'laser') requestLive(() => laserPaint(a));
   if (a.kind === 'lasso') requestLive(() => paintLive(a.v, lassoSvg(a.poly)));
   if (a.kind === 'move') requestLive(() => { paintInk(a.v, null, { ids: S.sel.ids, dx: a.dx, dy: a.dy }); drawSelection(a.dx, a.dy); });
@@ -3779,12 +3892,37 @@ function holdCheck(a, e) {
 // 消しゴムが消せる線か(画像・テキストは消さない。消すものの種類で絞る)
 const erasable = (d) => !isItem(d) && (d.tool === 'marker' ? S.eraser.pick.marker : d.tool === 'tape' ? S.eraser.pick.tape !== false : S.eraser.pick.pen);
 
+// 消しゴムの範囲の半径(画面上の px)。正確な消しゴムは、同じ大きさの設定でも半分の範囲だけ消す
+const eraserRadiusPx = () => ERASER_SIZES[S.eraser.si ?? 1] * (S.eraser.mode === 'precise' ? 0.5 : 1);
+
+// 消しゴムの丸い印: 消している間(とペンやマウスを近づけている間)、消す範囲を円で見せる。
+// 画面に固定した円をペン先の位置へ動かすだけなので、ページの描き直しはしない
+let eraserRing = null;
+function showEraserRing(e) {
+  if (!eraserRing) {
+    eraserRing = document.createElement('div');
+    eraserRing.className = 'eraser-ring';
+    eraserRing.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(eraserRing);
+  }
+  const r = eraserRadiusPx() * (e.zwScale || 1);
+  const x = e.rawX ?? e.clientX, y = e.rawY ?? e.clientY;
+  eraserRing.style.width = eraserRing.style.height = `${r * 2}px`;
+  eraserRing.style.transform = `translate(${x - r}px, ${y - r}px)`;
+  eraserRing.hidden = false;
+}
+// 離したとき: ペンやマウスがまだ近くにある(ホバーできる)なら、印は残して次のホバーで動かす
+function hideEraserRing(e) {
+  if (!eraserRing) return;
+  if (e && e.type === 'pointerup' && e.pointerType === 'mouse' && S.tool === 'eraser' && !e.zw) return;
+  eraserRing.hidden = true;
+}
+
 function eraseAt(e) {
   const a = active;
   const [x, y] = pagePoint(a.v, e);
   const partial = S.eraser.mode !== 'stroke';
-  // 正確な消しゴムは、同じ大きさの設定でも半分の範囲だけ消す
-  const r = (ERASER_SIZES[S.eraser.si ?? 1] * (S.eraser.mode === 'precise' ? 0.5 : 1)) / S.zoom;
+  const r = eraserRadiusPx() / S.zoom;
   if (!partial) {
     let changed = false;
     for (const st of strokesOf(S.note, a.v.pg.id, a.hits)) {
@@ -3837,6 +3975,7 @@ async function onUp(e) {
   const a = active;
   active = null;
   cancelAnimationFrame(liveFrame);
+  if (a.kind === 'erase') hideEraserRing(e);
   if (a.kind === 'laser') return laserFade(a);
   if (a.kind === 'erase' && a.cut) return finishPartialErase(a);
   if (a.kind === 'erase') {
@@ -4660,7 +4799,7 @@ function gestureDown(e) {
   if (touches.size === 2) {
     const [a, b] = [...touches.values()];
     const r = sc.getBoundingClientRect();
-    pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), scale: 1, fx: (a.x + b.x) / 2 - r.left, fy: (a.y + b.y) / 2 - r.top, ax: 0, ay: 0 };
+    pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), scale: 1, fx: (a.x + b.x) / 2 - r.left, fy: (a.y + b.y) / 2 - r.top };
     pinch.mx = pinch.fx; pinch.my = pinch.fy;
     const pages = $('#pages');
     pages.style.transformOrigin = `${sc.scrollLeft + pinch.fx - pages.offsetLeft}px ${sc.scrollTop + pinch.fy - pages.offsetTop}px`;
@@ -4676,26 +4815,35 @@ function gestureMove(e) {
   t.vy = 0.8 * (dy / dt) + 0.2 * t.vy;
   t.x = e.clientX; t.y = e.clientY; t.t = now;
   if (pinch && touches.size >= 2) {
-    const [a, b] = [...touches.values()];
-    pinch.scale = Math.hypot(a.x - b.x, a.y - b.y) / pinch.d0;
-    const s = clampZoom(S.zoom * pinch.scale) / S.zoom;
-    // 2本の指をそろえて動かしたら、その分スクロールする。拡大の中心はページの上で動かさず、
-    // 実際にスクロールできた分(端では止まる)だけ、離したときの中心をずらす
-    const r = sc.getBoundingClientRect();
-    const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
-    const l0 = sc.scrollLeft, t0 = sc.scrollTop;
-    sc.scrollLeft -= mx - pinch.mx;
-    sc.scrollTop -= my - pinch.my;
-    pinch.ax += l0 - sc.scrollLeft;
-    pinch.ay += t0 - sc.scrollTop;
-    pinch.mx = mx; pinch.my = my;
-    $('#pages').style.transform = `scale(${s})`;
+    // 2本の指の動きは別々のイベントで届く。届くたびに拡大し直すと、片方の指だけ新しい位置で計算した
+    // 拡大率と中心が交互に出て、画面ががくがく揺れる。両方の指の最新の位置で、1フレームに1回だけ反映する
+    if (!pinchFrame) pinchFrame = requestAnimationFrame(applyPinch);
   } else if (!pinch) {
     sc.scrollLeft -= dx;
     sc.scrollTop -= dy;
   }
 }
+let pinchFrame = 0;
+function applyPinch() {
+  pinchFrame = 0;
+  if (!pinch || touches.size < 2) return;
+  const sc = $('#scroller');
+  {
+    const [a, b] = [...touches.values()];
+    pinch.scale = Math.hypot(a.x - b.x, a.y - b.y) / pinch.d0;
+    const s = clampZoom(S.zoom * pinch.scale) / S.zoom;
+    // 2本の指をそろえて動かしたら、その分スクロールする(拡大の中心はページの上で動かさない)
+    const r = sc.getBoundingClientRect();
+    const mx = (a.x + b.x) / 2 - r.left, my = (a.y + b.y) / 2 - r.top;
+    sc.scrollLeft -= mx - pinch.mx;
+    sc.scrollTop -= my - pinch.my;
+    pinch.mx = mx; pinch.my = my;
+    $('#pages').style.transform = `scale(${s})`;
+  }
+}
 function gestureUp(e) {
+  // 反映を待っている指の動きは、離した指を数から外す前に反映しておく(離したときの拡大率がずれないように)
+  if (pinchFrame) { cancelAnimationFrame(pinchFrame); applyPinch(); }
   const t = touches.get(e.pointerId);
   touches.delete(e.pointerId);
   const ts = tapStart;
@@ -4716,8 +4864,8 @@ function gestureUp(e) {
     if (touches.size < 2) {
       const p = pinch;
       pinch = null;
-      $('#pages').style.transform = '';
-      setZoom(S.zoom * p.scale, { x: p.fx + p.ax, y: p.fy + p.ay });
+      // 指の間の真ん中の下にある点を、離したあとも同じ位置に残す(拡大の途中の見た目は、測ってから外す)
+      setZoom(S.zoom * p.scale, { x: p.mx, y: p.my }, () => { $('#pages').style.transform = ''; });
       // 残った指は、そのままスクロールに使う(指で書くときに、置き直した指で線を書かないように)。
       // 広げたときの速さは使わない(離したときに慣性でスクロールしないように)
       for (const r of touches.values()) { r.vx = 0; r.vy = 0; }
@@ -4929,6 +5077,7 @@ function bindAddDialog() {
 // ---------- 今のページの表示(右下の「3 / 10」) ----------
 let scrollFrame = 0, indTimer = 0, curPageId = null;
 function onScroll() {
+  if (S.note) scheduleDetail();
   if (scrollFrame || !S.note) return;
   scrollFrame = requestAnimationFrame(() => {
     scrollFrame = 0;
