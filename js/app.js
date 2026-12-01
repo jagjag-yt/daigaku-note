@@ -3,7 +3,7 @@ import {
   Recorder, emptyNote, applyOp, customTemplates, foldersOf, folderOfNote, folderTree, pagesOf, strokesOf, buildLibrary, newId, strokeHit, styleOf, bgOf, PAGE_A4, addType,
 } from './model.js';
 import { isColor } from './validate.js';
-import { drawStroke, recognizeShape, strokeInLasso, geometry, strokeSvg, pointInPolygon } from './ink.js';
+import { drawStroke, recognizeShape, strokeInLasso, geometry, strokeSvg, pointInPolygon, smoothStrength } from './ink.js';
 import { isItem, itemSvg, drawItem, itemInLasso, onImageReady, releaseImages, imageElement, itemRect, cornerPts, textHeight, fontFamily, fontOf, LINE_HEIGHT } from './items.js';
 import { TEMPLATES, SIZES, PAPERS, templatePrims, sizeById, paperColor } from './templates.js';
 import { importPdf, renderPdfPage, exportPdf, sha256, imageToPdf } from './pdf.js';
@@ -51,7 +51,7 @@ const PEN_NIBS = {
 };
 const PEN_DEFAULTS = { nib: 'fountain', sens: 50, stab: 0, dash: '', shape: '' }; // shape: ドラッグで描く図形(空ならふつうに書く)
 
-const APP_VERSION = 'v59'; // sw.js の VERSION と合わせる
+const APP_VERSION = 'v61'; // sw.js の VERSION と合わせる
 const MAX_TABS = 12; // 開いておけるタブの数
 const DEFAULT_HIDDEN = ['laser']; // 最初は隠しておく道具(設定やその他のメニューから使う)
 
@@ -2971,7 +2971,7 @@ function bindZoomWin() {
     if (active && active.id === e.pointerId) {
       active.zw = true;
       // ならす強さは、拡大して見せている倍率で決める(本体で書いたときと同じ効き方に)
-      if (active.d) active.d.sm = Math.round(Math.max(0.3, Math.min(1.5, 2.5 / (pad.clientWidth / S.zw.w))) * 100) / 100;
+      if (active.d) active.d.sm = smoothStrength(pad.clientWidth / S.zw.w, e.pointerType === 'pen');
     }
   });
   pad.addEventListener('pointermove', (e) => {
@@ -3548,8 +3548,8 @@ function onDown(e) {
       if (S.pen.nib !== 'fountain') d.nib = S.pen.nib;
       if (S.pen.dash) d.dash = S.pen.dash;
     }
-    // ならす強さ: 画面上で約 2.5px 分。拡大して書くほど小さくして、小さな字の形を崩さない
-    d.sm = Math.round(Math.max(0.3, Math.min(1.5, 2.5 / S.zoom)) * 100) / 100;
+    // ならす強さ: 画面上で数 px 分(ペンは弱め)。拡大して書くほど小さくして、小さな字の形を崩さない
+    d.sm = smoothStrength(S.zoom, e.pointerType === 'pen');
     active = { id: e.pointerId, v, kind: 'draw', pen: e.pointerType === 'pen', d, lastMove: performance.now(), ruler: rulerEdgeNear(e) };
     // 前の線の force を書き始めに使わない(touchend が届かなかったときの念のため)。
     // 直前(50ms 以内)の値は、この線の touchstart が先に届いたものなので残す
