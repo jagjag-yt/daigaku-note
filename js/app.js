@@ -3388,7 +3388,8 @@ function dropFingerAction() {
 const fingerActive = () => active && !active.pen && fingerAt.has(active.id);
 // 2本目の指が触れた: 1本目の指で書き始めて間もなく、ほとんど動かしていなければ、書きかけを取り消して2本指の操作にする
 function fingerToGesture(e) {
-  if (!fingerActive() || active.id === e.pointerId || !fingerDraws()) return false;
+  // 指で書いているとき、または指で選んだものを動かし始めたとき(2本指の拡大・スクロールを枠の中から始めた)
+  if (!fingerActive() || active.id === e.pointerId || !(fingerDraws() || active.kind === 'move')) return false;
   const f = fingerAt.get(active.id);
   if (performance.now() - f.t > 700 || Math.hypot(f.x - f.sx, f.y - f.sy) > 40) return false;
   const a = dropFingerAction();
@@ -3421,8 +3422,10 @@ function bindInput() {
     noteForce(e);
     // 選んだものの「切り取り」などのボタン・貼り付けのボタンは、ペンでも押せるようにする
     // (touchstart を止めると、iPad ではボタンを押したこと(click)が届かない)
-    if (e.target.closest?.('.sel-bar, .paste-chip')) return;
-    if ([...e.touches].some((t) => t.touchType === 'stylus') || palmRecent()) e.preventDefault();
+    const stylus = [...e.touches].some((t) => t.touchType === 'stylus');
+    // (ペンで書いている最中・直後の指は手のひらとみなし、ボタンも押さない)
+    if (e.target.closest?.('.sel-bar, .paste-chip') && (stylus || !palmRecent())) return;
+    if (stylus || palmRecent()) e.preventDefault();
   }, { passive: false });
   sc.addEventListener('touchmove', (e) => { noteForce(e); if (active || touches.size) e.preventDefault(); }, { passive: false });
   // ペンを離したら force は使わない(すぐ次の線を書き始めたときに、前の線の値が混ざらないように)
@@ -3588,8 +3591,9 @@ function onDown(e) {
   if (isTouch && !fingerDraws() && !onSel) return gestureDown(e);
   if (isTouch && touches.size) return gestureDown(e); // 2本指のスクロール・拡大の途中に、ほかの指が触れた
   if (e.pointerType === 'pen') {
-    // 手のひらを先に置いていた場合: 指の操作(スクロール・ズーム)を止める
+    // 手のひらを先に置いていた場合: 指の操作(スクロール・ズーム、選んだものを動かしている途中)を止める
     if (touches.size) { touches.clear(); pinch = null; $('#pages').style.transform = ''; }
+    if (fingerActive()) dropFingerAction();
     // 途切れた線の続きならつなぐ
     // 前のペンの入力が終わらないまま、新しいペンの入力が始まった: 同じペンなので引き継ぐ
     if (active && active.kind === 'draw' && active.pen && active.id !== e.pointerId) {
@@ -3662,7 +3666,7 @@ function onDown(e) {
       }
       document.querySelector('.sel-box')?.classList.add('busy');
     } else if (b && (isTouch ? inSelection(e) : x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1)) { // 指は少し広めにつかめる
-      active = { id: e.pointerId, v, kind: 'move', sx: x, sy: y, dx: 0, dy: 0 };
+      active = { id: e.pointerId, v, kind: 'move', sx: x, sy: y, dx: 0, dy: 0, cx: e.clientX, cy: e.clientY, touch: isTouch };
     } else {
       clearSelection();
       active = { id: e.pointerId, v, kind: 'lasso', poly: [[x, y]], sx: x, sy: y, cx: e.clientX, cy: e.clientY };
@@ -4037,6 +4041,14 @@ async function onUp(e) {
     return;
   }
   if (a.kind === 'move') {
+    // 途中で入力が取り消されたとき(iPad が手のひらと判断したときなど)は、動かさないで元に戻す
+    if (e.type === 'pointercancel') { paintInk(a.v); drawSelection(); return; }
+    // 指で軽く押しただけ(指はペンより揺れるので、画面上で 10px 未満): 動かさない。テープならめくる
+    if (a.touch && Math.hypot(e.clientX - a.cx, e.clientY - a.cy) < 10) {
+      paintInk(a.v); drawSelection();
+      toggleTapeAt(a.v, a.sx, a.sy);
+      return;
+    }
     if (Math.abs(a.dx) < 0.5 && Math.abs(a.dy) < 0.5) return;
     const before = {}, after = {};
     for (const id of S.sel.ids) {
