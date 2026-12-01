@@ -144,7 +144,7 @@ jobs:
             -clonedSourcePackagesDirPath build/spm \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             MARKETING_VERSION="$VERSION_NAME" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            archive > build-archive.log 2>&1 || { grep -E 'error:|ARCHIVE FAILED' build-archive.log | head -n 40; echo "::error::作れませんでした"; exit 1; }
+            archive > build-archive.log 2>&1 || { grep -E -A8 'error:|ARCHIVE FAILED' build-archive.log | head -n 60; echo "::error::作れませんでした"; exit 1; }
           app=build/App.xcarchive/Products/Applications/App.app
           test -f "$app/PrivacyInfo.xcprivacy" || { echo "::error::PrivacyInfo.xcprivacy がアプリに入っていません"; exit 1; }
           v=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")
@@ -173,7 +173,7 @@ jobs:
             -clonedSourcePackagesDirPath build/spm \
             DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
             MARKETING_VERSION="$VERSION_NAME" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
-            "${auth[@]}" archive > build-archive.log 2>&1 || { grep -E 'error:|ARCHIVE FAILED' build-archive.log | head -n 40; echo "::error::アーカイブを作れませんでした"; exit 1; }
+            "${auth[@]}" archive > build-archive.log 2>&1 || { grep -E -A8 'error:|ARCHIVE FAILED' build-archive.log | head -n 60; echo "::error::アーカイブを作れませんでした"; exit 1; }
           app=build/App.xcarchive/Products/Applications/App.app
           test -f "$app/PrivacyInfo.xcprivacy" || { echo "::error::PrivacyInfo.xcprivacy がアプリに入っていません"; exit 1; }
           [ "$(/usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$app/Info.plist")" = false ] || { echo "::error::Info.plist の暗号の申告がありません"; exit 1; }
