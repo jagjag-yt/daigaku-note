@@ -65,7 +65,7 @@ export function centerline(d) {
 // 線をならす強さ sm(pt)。画面上でおよそ何 px 分ならすかを決め、書いたときの拡大率で割る
 // (拡大して書くほど小さくなり、小さな字の形を崩さない)。
 // ペン(Apple Pencil など)は位置が正確なので弱くし、細かな字の角が丸まったり、書いた直後の線が
-// ペン先のあとで少し動いたりしないようにする。指とマウスは揺れが大きいので今までどおり。
+// ペン先のあとで少し動いたりしないようにする。指とマウス、整数の座標しか来ないペンは今までどおり。
 export const SMOOTH_PX = { pen: 0.6, other: 2.5 };
 export function smoothStrength(zoom, pen) {
   const sm = (pen ? SMOOTH_PX.pen : SMOOTH_PX.other) / zoom;

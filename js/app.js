@@ -2971,7 +2971,7 @@ function bindZoomWin() {
     if (active && active.id === e.pointerId) {
       active.zw = true;
       // ならす強さは、拡大して見せている倍率で決める(本体で書いたときと同じ効き方に)
-      if (active.d) active.d.sm = smoothStrength(pad.clientWidth / S.zw.w, e.pointerType === 'pen');
+      if (active.d) active.d.sm = smoothStrength(pad.clientWidth / S.zw.w, e.pointerType === 'pen' && penFracSeen);
     }
   });
   pad.addEventListener('pointermove', (e) => {
@@ -3548,8 +3548,8 @@ function onDown(e) {
       if (S.pen.nib !== 'fountain') d.nib = S.pen.nib;
       if (S.pen.dash) d.dash = S.pen.dash;
     }
-    // ならす強さ: 画面上で数 px 分(ペンは弱め)。拡大して書くほど小さくして、小さな字の形を崩さない
-    d.sm = smoothStrength(S.zoom, e.pointerType === 'pen');
+    // ならす強さ: 指・マウスは画面上で約 2.5px 分、ペンは弱め。拡大して書くほど小さくして、小さな字の形を崩さない
+    d.sm = smoothStrength(S.zoom, e.pointerType === 'pen' && penFracSeen);
     active = { id: e.pointerId, v, kind: 'draw', pen: e.pointerType === 'pen', d, lastMove: performance.now(), ruler: rulerEdgeNear(e) };
     // 前の線の force を書き始めに使わない(touchend が届かなかったときの念のため)。
     // 直前(50ms 以内)の値は、この線の touchstart が先に届いたものなので残す
@@ -3590,7 +3590,7 @@ function onMove(e) {
       const int = Number.isInteger(ev.clientX) && Number.isInteger(ev.clientY);
       // 前に使った点より古い点(同じ点が2回届いたもの)は使わない。使うと線が行ったり来たりして太って見える
       if (ev.timeStamp && a.lastTs && ev.timeStamp < a.lastTs) { if (debugOn) dbgIn.old++; continue; }
-      if (!int) a.frac = true;
+      if (!int) { a.frac = true; if (a.pen) penFracSeen = true; }
       else if (a.pen && (a.frac || evs.some((x) => !Number.isInteger(x.clientX)))) { if (debugOn) dbgIn.skipped++; continue; }
       if (debugOn) debugZig(a, ev);
       if (ev.timeStamp) a.lastTs = ev.timeStamp;
@@ -3666,6 +3666,10 @@ function lassoSvg(poly) {
   const d = poly.map(([x, y], i) => (i ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1)).join('') + 'Z';
   return `<path d="${d}" fill="rgba(47,93,158,.06)" stroke="#2f5d9e" stroke-width="1" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>`;
 }
+
+// ペンから小数の座標が届いたことがあるか。整数の座標しか来ない機器では、点が最大 0.5px ずれて
+// カクつくので、ペンでも弱くならさない(指・マウスと同じ強さにする)
+let penFracSeen = false;
 
 // main: まとめて届いた点のときの、イベント本体(筆圧の取得に使う)
 function addPoint(e, main = e) {
