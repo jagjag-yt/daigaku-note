@@ -3,12 +3,20 @@
 // 決めごと(2026-12-01):
 // - 出すのはアプリ版(App Store・Google Play)の本棚の画面だけ。ノートを開いている間、ログインの画面、
 //   ダイアログ・メニューを開いている間は出さない。全画面の広告は使わない。ブラウザ版(Web・PWA)には出さない
-// - 無料のプランとログインしていない人に出す。Pro・Max・広告なしの特典がある人には出さない(js/account.js の adFree)
+// - 無料のプランとログインしていない人に出す。Pro・Max・広告なしの特典がある人には出さない(js/account.js の adFree)。
+//   ログインしたばかりで特典をまだ受け取っていない端末では、受け取るまで出さない(Pro の人に一瞬出さないように)
 // - 利用者の好みに合わせない広告(npa)だけを頼む。iPhone・iPad の「トラッキングの許可」は聞かない
-// - 広告の SDK は、はじめて広告を出すときに起動する(広告を出さない人では起動しない)
+// - 広告を頼むのは、広告を出す人だけ(SDK の initialize も、はじめて広告を出すときに呼ぶ)
 //
 // バナーは画面(WebView)の上に OS が重ねて描くので、出ている間は本棚の下にその高さぶんの余白を空ける
-// (<html> の class ad-on と --ad-h。style.css)。
+// (<html> の class ad-on と --ad-h。style.css)。バナーは OS がホームバーなどの上に置く。
+//
+// プラグイン(@capacitor-community/admob)のくせ:
+// - showBanner は広告が届く前に終わり、届いてから(bannerAdLoaded)バナーが画面に出る。
+//   iOS では、届く前に hideBanner を呼んでも効かない → 届く前に隠すときは removeBanner で取り消す
+// - 読み込みに失敗するとバナーは捨てられ、Android の resumeBanner は何もせずに終わる
+//   → 失敗したら「出していない」に戻し、少し待ってから頼み直す
+// - バナーの幅は頼んだときの画面の幅で決まる → 画面の幅が変わったら(回転・iPad の分割表示)頼み直す
 //
 // 広告ユニットの ID は AdMob の管理画面で作ったもの。空のあいだは広告を出さない。
 // 手元や CI で試すときは、localStorage の kakitame.adsTest を '1' にすると Google のテスト広告を出す。
@@ -23,14 +31,17 @@ export const TEST_UNITS = { android: 'ca-app-pub-3940256099942544/9214589741', i
 
 const TEST_KEY = 'kakitame.adsTest';
 const NOTICE_KEY = 'kakitame.adsNotice';
+const RETRY_MS = 60_000; // 読み込みに失敗したあと、頼み直すまでの時間(テストでは localStorage の kakitame.adsRetryMs で縮める)
+// 規約・プライバシーポリシーの改定(広告)を施行する日時(日本時間 2026-12-08 0時)
+export const ADS_POLICY_DATE = Date.UTC(2026, 11, 7, 15);
 
 /**
  * 広告を出してよいか。s は画面の様子:
- * native(アプリ版か)・hasUnit(ID があるか)・adFree・library(本棚が出ているか)・auth(ログインの画面か)・
- * editor(ノートを開いているか)・covered(ダイアログ・メニューが開いているか)
+ * native(アプリ版か)・hasUnit(ID があるか)・adFree・unknown(特典をまだ受け取っていないか)・
+ * library(本棚が出ているか)・auth(ログインの画面か)・editor(ノートを開いているか)・covered(ダイアログ・メニューが開いているか)
  */
 export function shouldShow(s) {
-  return !!(s.native && s.hasUnit && !s.adFree && s.library && !s.auth && !s.editor && !s.covered);
+  return !!(s.native && s.hasUnit && !s.adFree && !s.unknown && s.library && !s.auth && !s.editor && !s.covered);
 }
 
 /** 使う広告ユニットの ID と、テスト広告かどうか。出せなければ null */
@@ -39,30 +50,55 @@ export function unitFor(plat, test) {
   return AD_UNITS[plat] ? { id: AD_UNITS[plat], testing: false } : null;
 }
 
+/** 改定のお知らせの文。施行の前と後で言い方を変える */
+export function noticeText(now = Date.now()) {
+  return now < ADS_POLICY_DATE
+    ? '12月8日から利用規約とプライバシーポリシーを改定し、無料のプランとログインしていないときは、本棚の画面の下に広告を表示します。'
+    : '12月8日に利用規約とプライバシーポリシーを改定し、無料のプランとログインしていないときは、本棚の画面の下に広告を表示するようになりました。';
+}
+
 const store = {
   get(k) { try { return globalThis.localStorage?.getItem(k) ?? null; } catch { return null; } },
   set(k, v) { try { globalThis.localStorage?.setItem(k, v); } catch { /* 覚えられなくても動く */ } },
 };
 
 let opts = null;
-let state = 'off'; // off(まだ出していない・消した)/ shown / hidden
+// off: バナーなし / loading: 頼んで届くのを待っている / shown: 出している / hidden: 届いたバナーを隠している
+let state = 'off';
 let started = false; // SDK を起動したか
+let failedAt = 0; // 最後に読み込みに失敗した時刻
+let width = 0; // バナーを頼んだときの画面の幅
+let retryTimer = 0;
 let queue = Promise.resolve();
 let scheduled = false;
+let noticeTimer = 0;
 
 const plugin = () => (isNative ? globalThis.Capacitor?.Plugins?.AdMob : undefined);
 
 /**
- * 起動時に一度呼ぶ。o.adFree() は今のアカウントで広告を出さないか、o.toast・o.openDoc は app.js のもの。
- * アプリ版でなければ何もしない
+ * 起動時に一度呼ぶ。o.adFree() は今のアカウントで広告を出さないか、o.unknown() は特典をまだ受け取っていないか、
+ * o.toast・o.openDoc は app.js のもの。アプリ版でなければ何もしない
  */
 export function init(o) {
-  if (!isNative || !plugin()) return;
+  const ad = plugin();
+  if (!isNative || !ad) return;
   opts = o;
-  plugin().addListener?.('bannerAdSizeChanged', (size) => setSpace(Number(size?.height) || 0));
-  // 本棚・ノート・ログインの画面の切り替えと、ダイアログ・メニューの開け閉めを見張る
-  new MutationObserver(schedule).observe(document.body, { subtree: true, attributes: true, attributeFilter: ['hidden', 'open'], childList: true });
+  ad.addListener?.('bannerAdSizeChanged', (size) => setSpace(Number(size?.height) || 0));
+  ad.addListener?.('bannerAdLoaded', () => run(loaded));
+  ad.addListener?.('bannerAdFailedToLoad', () => run(failed));
+  // 本棚・ノート・ログインの画面の切り替えと、ダイアログの開け閉め、メニュー(body の直下に足す .pop)を見張る。
+  // ノートの中の変化(線・ページ)は見ない(書いている間に余計な仕事をしないように)
+  const mo = new MutationObserver(schedule);
+  for (const id of ['library', 'auth', 'editor']) {
+    const el = document.getElementById(id);
+    if (el) mo.observe(el, { attributes: true, attributeFilter: ['hidden'] });
+  }
+  for (const d of document.querySelectorAll('dialog')) mo.observe(d, { attributes: true, attributeFilter: ['open'] });
+  mo.observe(document.body, { childList: true });
   globalThis.addEventListener?.('kakitame:perks', schedule);
+  globalThis.addEventListener?.('online', schedule);
+  let resizeTimer = 0;
+  globalThis.addEventListener?.('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => run(resized), 400); });
   schedule();
 }
 
@@ -72,25 +108,32 @@ function setSpace(h) {
   root.classList.toggle('ad-on', h > 0 && state === 'shown');
 }
 
+// 順番に一つずつ動かす(プラグインを呼んでいる途中に次の判断をしない)
+function run(fn) {
+  queue = queue.then(fn, fn).catch(() => {}); // 広告が出せなくても、ほかの動きは止めない
+  return queue;
+}
+
 function schedule() {
   if (scheduled) return;
   scheduled = true;
   requestAnimationFrame(() => {
     scheduled = false;
-    queue = queue.then(apply, apply);
+    run(apply);
   });
 }
 
 function screen() {
-  const vis = (sel) => { const el = document.querySelector(sel); return !!el && !el.hidden; };
+  const vis = (id) => { const el = document.getElementById(id); return !!el && !el.hidden; };
   return {
     native: isNative,
     hasUnit: !!unitFor(platform, store.get(TEST_KEY) === '1'),
     adFree: !!opts?.adFree?.(),
-    library: vis('#library'),
-    auth: vis('#auth'),
-    editor: vis('#editor'),
-    covered: !!document.querySelector('dialog[open], .pop'),
+    unknown: !!opts?.unknown?.(),
+    library: vis('library'),
+    auth: vis('auth'),
+    editor: vis('editor'),
+    covered: !!document.querySelector('dialog[open], body > .pop'),
   };
 }
 
@@ -100,29 +143,23 @@ async function apply() {
   const s = screen();
   const want = shouldShow(s);
   if (shouldShow({ ...s, hasUnit: true })) notice(); // 広告の ID を入れる前のバージョンから知らせておく
-  try {
-    if (want && state !== 'shown') {
-      if (state === 'hidden') {
-        state = 'shown';
-        await ad.resumeBanner().catch(() => show(ad)); // 読み込みに失敗して消えていたら、出し直す
-      } else {
-        await show(ad);
-      }
-    } else if (!want && state === 'shown') {
-      if (s.adFree || !s.hasUnit) {
-        state = 'off';
-        await ad.removeBanner();
-      } else {
-        state = 'hidden';
-        await ad.hideBanner();
-      }
-      setSpace(0);
-    } else if (!want && state === 'hidden' && (s.adFree || !s.hasUnit)) {
-      state = 'off';
-      await ad.removeBanner();
+  const gone = s.adFree || !s.hasUnit; // もう出さない(バナーを捨てる)
+  if (want) {
+    if (state === 'hidden') {
+      state = 'shown';
+      // iOS では、自動の読み直しに失敗して消えたバナーは戻せない(断られる)。そのときは頼み直す
+      await ad.resumeBanner().catch(async () => { await remove(ad); await show(ad); });
+    } else if (state === 'off') {
+      const wait = failedAt + (Number(store.get('kakitame.adsRetryMs')) || RETRY_MS) - Date.now();
+      if (wait > 0) { clearTimeout(retryTimer); retryTimer = setTimeout(schedule, wait); return; }
+      await show(ad);
     }
-  } catch {
-    // 広告が出せなくても、ほかの動きは止めない
+  } else if (state === 'loading' || (gone && state !== 'off')) {
+    await remove(ad); // 届く前は hideBanner が効かないので取り消す
+  } else if (state === 'shown') {
+    state = 'hidden';
+    setSpace(0);
+    await ad.hideBanner();
   }
 }
 
@@ -134,14 +171,53 @@ async function show(ad) {
     await ad.initialize({ maxAdContentRating: 'ParentalGuidance' });
     started = true;
   }
-  state = 'shown';
+  state = 'loading';
+  width = innerWidth;
   await ad.showBanner({ adId: unit.id, adSize: 'ADAPTIVE_BANNER', position: 'BOTTOM_CENTER', margin: 0, npa: true, isTesting: unit.testing });
 }
 
-// 広告を出す対象の人に一度だけ、広告を出すようになることと、プライバシーポリシーの場所を知らせる。
-// 規約・ポリシーの「変えるときは事前にアプリ内でお知らせ」のため、広告の ID が空のバージョンでも出す
+async function remove(ad) {
+  state = 'off';
+  setSpace(0);
+  await ad.removeBanner();
+}
+
+// 広告が届いて画面に出た
+async function loaded() {
+  if (state !== 'loading') return;
+  failedAt = 0;
+  state = 'shown';
+  setSpace(Number(getComputedStyle(document.documentElement).getPropertyValue('--ad-h').replace('px', '')) || 0);
+  if (!shouldShow(screen())) { state = 'hidden'; setSpace(0); await plugin().hideBanner(); }
+}
+
+// 読み込みに失敗した(オフライン・出す広告がないなど)。プラグインはバナーを捨てている
+async function failed() {
+  if (state === 'off') return;
+  state = 'off';
+  failedAt = Date.now();
+  setSpace(0);
+  schedule(); // 本棚にいれば、RETRY_MS あとに頼み直す
+}
+
+// 画面の幅が変わった。バナーの幅は頼んだときに決まるので、頼み直す
+async function resized() {
+  if (state === 'off' || innerWidth === width) return;
+  await remove(plugin());
+  schedule();
+}
+
+// 広告を出す対象の人に一度だけ、広告を出すようになることと、規約・プライバシーポリシーの改定を知らせる。
+// 規約・ポリシーの「変えるときは事前にアプリ内でお知らせ」のため、広告の ID が空のバージョンでも出す。
+// トーストは次の表示で上書きされるので、しばらく出たまま(か「詳しく」を押した)ときだけ「知らせた」と覚える
 function notice() {
-  if (store.get(NOTICE_KEY)) return;
-  store.set(NOTICE_KEY, '1');
-  opts?.toast?.('プライバシーポリシーを改定し、無料のプランでは本棚の画面の下に広告を表示するようになります。', 10000, { label: '詳しく', run: () => opts.openDoc?.('privacy.html#ads') });
+  if (store.get(NOTICE_KEY) || noticeTimer) return;
+  const text = noticeText();
+  const done = () => { clearTimeout(noticeTimer); store.set(NOTICE_KEY, '1'); };
+  opts?.toast?.(text, 12000, { label: '詳しく', run: () => { done(); opts.openDoc?.('privacy.html#ads'); } });
+  noticeTimer = setTimeout(() => {
+    const t = document.getElementById('toast');
+    if (t && !t.hidden && document.getElementById('toast-msg')?.textContent === text) done();
+    noticeTimer = 0; // 上書きされていたら、次に本棚を出したときにもう一度
+  }, 6000);
 }

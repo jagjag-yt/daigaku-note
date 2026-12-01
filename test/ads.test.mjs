@@ -1,10 +1,10 @@
 // 本棚の広告(js/ads.js)を出す条件と、AdMob の ID のそろい(scripts/check-ad-ids.mjs)
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shouldShow, unitFor, AD_UNITS, TEST_UNITS } from '../js/ads.js';
+import { shouldShow, unitFor, noticeText, AD_UNITS, TEST_UNITS, ADS_POLICY_DATE } from '../js/ads.js';
 import { problems } from '../scripts/check-ad-ids.mjs';
 
-const base = { native: true, hasUnit: true, adFree: false, library: true, auth: false, editor: false, covered: false };
+const base = { native: true, hasUnit: true, adFree: false, unknown: false, library: true, auth: false, editor: false, covered: false };
 
 test('アプリ版の本棚で、無料のプランなら広告を出す', () => {
   assert.equal(shouldShow(base), true);
@@ -14,6 +14,16 @@ test('ブラウザ版・広告なし・ID がないときは出さない', () =>
   assert.equal(shouldShow({ ...base, native: false }), false);
   assert.equal(shouldShow({ ...base, adFree: true }), false);
   assert.equal(shouldShow({ ...base, hasUnit: false }), false);
+});
+
+test('ログインしたばかりで特典をまだ受け取っていなければ出さない', () => {
+  assert.equal(shouldShow({ ...base, unknown: true }), false);
+});
+
+test('改定のお知らせは、施行の前と後で言い方を変える', () => {
+  assert.equal(new Date(ADS_POLICY_DATE).toISOString(), '2026-12-07T15:00:00.000Z'); // 日本時間 12月8日 0時
+  assert.match(noticeText(ADS_POLICY_DATE - 1), /12月8日から.*表示します。$/);
+  assert.match(noticeText(ADS_POLICY_DATE), /12月8日に.*表示するようになりました。$/);
 });
 
 test('本棚のほかの画面と、ダイアログ・メニューの上には出さない', () => {

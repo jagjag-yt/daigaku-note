@@ -11,7 +11,7 @@ import { buildSyncFile, importSyncFile } from './sync.js';
 import * as search from './search.js';
 import * as dav from './webdav.js';
 import * as accountUI from './account-ui.js';
-import { adFree } from './account.js';
+import { adFree, cachedPerks } from './account.js';
 import * as ads from './ads.js';
 import { icon, fillIcons, openPopover, closePopover, menu, retargetPopover, popoverOpen, safeRect } from './ui.js';
 import * as native from './native.js';
@@ -844,7 +844,8 @@ function bindLibrary() {
   };
   $('#sync-btn').onclick = () => openSync();
   accountUI.init({ askConfirm, toast, showDialog, coarse, setSyncStatus, route, countNotes, penBusy: () => !!(active || penPending) });
-  ads.init({ adFree: () => adFree(dav.config().user), toast, openDoc }); // 本棚の下の広告(アプリ版の無料プランだけ)
+  // 本棚の下の広告(アプリ版の無料プランだけ)。ログイン中で特典をまだ受け取っていなければ、受け取るまで出さない
+  ads.init({ adFree: () => adFree(dav.config().user), unknown: () => { const c = dav.config(); return !!c.account && cachedPerks(c.user) === null; }, toast, openDoc });
   $('#sync-close').onclick = () => $('#sync-dialog').close();
   $('#sync-export').onclick = async () => {
     const json = await buildSyncFile(S.rec.device);
