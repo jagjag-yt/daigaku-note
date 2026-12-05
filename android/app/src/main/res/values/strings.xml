@@ -4,7 +4,7 @@
     <string name="title_activity_main">かきため</string>
     <string name="package_name">io.github.jagjagyt.daigakunote</string>
     <string name="custom_url_scheme">io.github.jagjagyt.daigakunote</string>
-    <!-- AdMob のアプリ ID(広告ユニットの ID ではない)。今は Google のテスト用。本物に変えるときは js/ads.js の AD_UNITS と
+    <!-- AdMob のアプリ ID(広告ユニットの ID ではない)。変えるときは js/ads.js の AD_UNITS と
          ios/App/App/Info.plist の GADApplicationIdentifier も変える(scripts/check-ad-ids.mjs が確かめる) -->
-    <string name="admob_app_id">ca-app-pub-3940256099942544~3347511713</string>
+    <string name="admob_app_id">ca-app-pub-6422017157291772~8370041964</string>
 </resources>

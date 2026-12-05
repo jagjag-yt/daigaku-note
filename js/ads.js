@@ -18,14 +18,14 @@
 //   → 失敗したら「出していない」に戻し、少し待ってから頼み直す
 // - バナーの幅は頼んだときの画面の幅で決まる → 画面の幅が変わったら(回転・iPad の分割表示)頼み直す
 //
-// 広告ユニットの ID は AdMob の管理画面で作ったもの。空のあいだは広告を出さない。
+// 広告ユニットの ID は AdMob の管理画面で作ったもの(アプリ「かきためノート」の広告ユニット「本棚の下」)。空にすると広告を出さない。
 // 手元や CI で試すときは、localStorage の kakitame.adsTest を '1' にすると Google のテスト広告を出す。
 // ID を入れるときは、AdMob のアプリ ID(android/app/src/main/res/values/strings.xml の admob_app_id と
 // ios/App/App/Info.plist の GADApplicationIdentifier)も本物にする。scripts/check-ad-ids.mjs が食い違いを止める。
 
 import { isNative, platform } from './native.js';
 
-export const AD_UNITS = { android: '', ios: '' };
+export const AD_UNITS = { android: 'ca-app-pub-6422017157291772/4211305108', ios: 'ca-app-pub-6422017157291772/7749873672' };
 // Google が用意しているテスト用の ID(アダプティブ バナー)。押しても収益にならず、規約違反にもならない
 export const TEST_UNITS = { android: 'ca-app-pub-3940256099942544/9214589741', ios: 'ca-app-pub-3940256099942544/2435281174' };
 
