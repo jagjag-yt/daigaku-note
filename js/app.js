@@ -1,6 +1,7 @@
 import * as db from './db.js';
 import {
   Recorder, emptyNote, applyOp, customTemplates, foldersOf, folderOfNote, folderTree, pagesOf, strokesOf, buildLibrary, newId, strokeHit, styleOf, bgOf, PAGE_A4, addType,
+  paintOrder, layerOf,
 } from './model.js';
 import { isColor } from './validate.js';
 import { drawStroke, recognizeShape, strokeInLasso, geometry, strokeSvg, pointInPolygon, smoothStrength } from './ink.js';
@@ -53,7 +54,7 @@ const PEN_NIBS = {
 };
 const PEN_DEFAULTS = { nib: 'fountain', sens: 50, stab: 0, dash: '', shape: '' }; // shape: ドラッグで描く図形(空ならふつうに書く)
 
-const APP_VERSION = 'v62'; // sw.js の VERSION と合わせる
+const APP_VERSION = 'v63'; // sw.js の VERSION と合わせる
 const MAX_TABS = 12; // 開いておけるタブの数
 const DEFAULT_HIDDEN = ['laser']; // 最初は隠しておく道具(設定やその他のメニューから使う)
 
@@ -90,7 +91,7 @@ const S = {
   io: null,
   sel: null, // 投げ縄で選んだ線 { pageId, ids:Set, box }
   // 投げ縄の囲み方(free: 自由な形 / rect: 長方形)と、選ぶものの種類
-  lasso: { mode: 'free', pick: { pen: true, marker: true, tape: true, image: true, text: true } },
+  lasso: { mode: 'free', pick: { pen: true, marker: true, tape: true, image: true, text: true }, finger: true }, // finger: 指でも囲む
   // テキストの道具で新しく置く文字の設定(書いている途中のテキストボックスは S.edit の中に持つ)
   text: { color: '#1f2937', size: 16, font: '', bold: false, italic: false, underline: false, strike: false, align: '', bg: 'none' },
   sticky: { color: '#fef08a' }, // 次に貼る付箋の色
@@ -198,6 +199,7 @@ async function init() {
   if (prefs.lasso) {
     if (prefs.lasso.mode === 'rect' || prefs.lasso.mode === 'free') S.lasso.mode = prefs.lasso.mode;
     if (prefs.lasso.pick) S.lasso.pick = { ...S.lasso.pick, ...prefs.lasso.pick };
+    if (typeof prefs.lasso.finger === 'boolean') S.lasso.finger = prefs.lasso.finger;
   }
   try { const c = JSON.parse(localStorage.getItem(CLIP_KEY) || 'null'); if (c && Array.isArray(c.items) && c.items.length) S.clip = c; } catch {}
   if (['pen', 'marker', 'eraser', 'lasso', 'text', 'sticky'].includes(prefs.tool)) S.tool = prefs.tool; // レーザーは覚えない(開いたらペン)
@@ -702,8 +704,9 @@ async function onRemoteChange(noteIds) {
   for (const n of noteIds) search.markNoteDirty(n);
   if (S.tabs.length) { const at = Date.now(); reconcileTabs(buildLibrary(await db.noteLevelOps()), at); renderTabs(); } // ほかの端末での名前の変更・削除をタブに映す
   if (S.note && noteIds.has(S.note.id)) {
-    // 書いている途中なら先に確定する(描き直すと書いている欄が消えるため)
-    if (S.edit) await commitText();
+    // 書いている途中なら、書き終えてから描き直す(描き直すと書いている欄が消える。
+    // 変換中の文字があるうちに欄を消すと、iPad ではアプリが落ちることがある)
+    if (S.edit) { S.edit.remote = true; return; }
     const top = $('#scroller').scrollTop;
     const ops = await db.opsForNote(S.note.id);
     const note = emptyNote(S.note.id);
@@ -1774,6 +1777,18 @@ function lassoPopover(anchor) {
           savePrefs();
         },
       })),
+      '-',
+      {
+        // オン: 1本の指でも囲める(スクロール・拡大は2本指)。オフ: 指はスクロールだけ(ペンで囲む)
+        icon: 'finger', label: '指でも囲む', on: S.lasso.finger, keepOpen: true, attrs: { 'data-opt': 'finger', title: 'オンのときは、2本の指でスクロール・拡大します' },
+        onClick: (b) => {
+          S.lasso.finger = !S.lasso.finger;
+          b.classList.toggle('checked', S.lasso.finger);
+          b.setAttribute('aria-checked', S.lasso.finger);
+          b.querySelector('.switch')?.classList.toggle('on', S.lasso.finger);
+          savePrefs();
+        },
+      },
     ], close);
   });
 }
@@ -1833,7 +1848,7 @@ function moreMenu(anchor) {
     { icon: 'finger', label: '指で書く', id: 'finger', on: fingerDraws(), onClick: () => {
       S.finger = fingerDraws() ? 'off' : 'on';
       savePrefs();
-      toast(S.finger === 'on' ? '指でも書けるようにしました。2本の指でスクロールします' : 'ペンだけで書けるようにしました。指ではスクロールします');
+      toast(S.finger === 'on' ? '指でも書けるようにしました。2本の指でスクロールします' : 'ペンだけで書けるようにしました。指ではスクロールします' + (S.lasso.finger ? '(投げ縄では1本の指で囲めます)' : ''));
     } },
     { icon: 'pen', label: '筆圧で太さを変える', id: 'pressure', on: S.pressure, onClick: () => {
       S.pressure = !S.pressure;
@@ -1938,7 +1953,7 @@ function openSettings() {
   choice('ページの送り方', 'hs', [['v', '縦にスクロール'], ['h', '横に1ページずつ']], S.hs ? 'h' : 'v', (v) => { S.hs = v === 'h'; savePrefs(); applyHs(); });
   section('書く');
   choice('指で書く', 'finger', [['auto', '自動'], ['on', '書く'], ['off', '書かない']], S.finger, (v) => { S.finger = v; savePrefs(); },
-    '自動: ペンを使うまでは指で書き、ペンを使ったらペンだけで書く。指で書くときは、2本の指でスクロール・拡大する' + (S.penSeen ? '。この端末ではペンを使ったので、自動では今はペンだけで書く' : ''));
+    '自動: ペンを使うまでは指で書き、ペンを使ったらペンだけで書く。指で書くときは、2本の指でスクロール・拡大する。投げ縄は、投げ縄の設定の「指でも囲む」がオンなら1本の指でも囲める' + (S.penSeen ? '。この端末ではペンを使ったので、自動では今はペンだけで書く' : ''));
   toggle('筆圧で太さを変える', 'ペンで書いたときだけ', () => S.pressure, (v) => { S.pressure = v; }, 'set-pressure');
   toggle('図形補正', '書き終えると、まっすぐな線や図形に直す。ペンを止めると、離す前に確かめられる', () => S.shapes, (v) => { S.shapes = v; refreshToolbar(); }, 'set-shapes');
   toggle('消したら前の道具に戻す', '消しゴムで1回消したら、その前に使っていた道具に戻る', () => S.eraser.back, (v) => { S.eraser.back = v; }, 'set-eraser-back');
@@ -2420,6 +2435,7 @@ const SVGNS = 'http://www.w3.org/2000/svg';
 
 function renderPages() {
   const wrap = $('#pages');
+  if (S.edit) commitText(); // 書いている欄を、確定してから(フォーカスを外してから)消す
   if (S.io) S.io.disconnect();
   for (const v of S.views.values()) releaseView(v);
   S.views.clear();
@@ -2730,11 +2746,8 @@ function scaledCtx(canvas, pg) {
   return ctx;
 }
 
-// 画像・テキストボックスは手書きの下に置く
-function layered(list) {
-  if (!list.some((e) => isItem(e.data))) return list;
-  return [...list.filter((e) => isItem(e.data)), ...list.filter((e) => !isItem(e.data))];
-}
+// 描く順番(部品は手書きの下。最前面・最背面にしたものはその位置)
+function layered(list) { return paintOrder(list); }
 function inkSvg(e) {
   const d = styleOf(e);
   if (isItem(d)) return itemSvg(e.id, d, e.off);
@@ -3382,14 +3395,22 @@ function dropFingerAction() {
   cancelAnimationFrame(liveFrame);
   clearTimeout(a.holdTimer);
   if (a.v) { paintLive(a.v, ''); paintInk(a.v); }
-  if (S.sel) drawSelection();
+  if (S.sel?.tmp) endTmpSelection();
+  else if (S.sel) drawSelection();
   return a;
+}
+// テキスト・付箋の道具でじかに動かすときの仮の選択を外し、それまでの選択があれば戻す(消えたものは除く)
+function endTmpSelection() {
+  const prev = S.sel?.prev;
+  clearSelection();
+  const ids = prev && new Set([...prev.ids].filter((id) => S.note.strokes.get(id)?.alive));
+  if (ids && ids.size) { S.sel = { pageId: prev.pageId, ids }; refreshToolbar(); drawSelection(); }
 }
 const fingerActive = () => active && !active.pen && fingerAt.has(active.id);
 // 2本目の指が触れた: 1本目の指で書き始めて間もなく、ほとんど動かしていなければ、書きかけを取り消して2本指の操作にする
 function fingerToGesture(e) {
   // 指で書いているとき、または指で選んだものを動かし始めたとき(2本指の拡大・スクロールを枠の中から始めた)
-  if (!fingerActive() || active.id === e.pointerId || !(fingerDraws() || active.kind === 'move')) return false;
+  if (!fingerActive() || active.id === e.pointerId || !(fingerDraws() || active.kind === 'move' || active.kind === 'lasso' || active.kind === 'resize')) return false;
   const f = fingerAt.get(active.id);
   if (performance.now() - f.t > 700 || Math.hypot(f.x - f.sx, f.y - f.sy) > 40) return false;
   const a = dropFingerAction();
@@ -3404,7 +3425,7 @@ function notePen(e) {
   if (S.finger !== 'auto') return;
   // ペンより先に手のひらが触れて線を書き始めていたら、それは取り消して、ペンで書けるようにする
   if (fingerActive()) dropFingerAction();
-  toast('ペンを使ったので、これからはペンで書き、指ではスクロールします。設定の「指で書く」で変えられます');
+  toast(`ペンを使ったので、これからはペンで書き、指ではスクロールします${S.lasso.finger ? '(投げ縄では1本の指で囲めます)' : ''}。設定の「指で書く」で変えられます`);
 }
 // ペンを離した直後の線。iPad では手のひらが触れたときなどに、書いている途中で
 // ペンの入力がいったん途切れる(pointercancel / pointerup)ことがある。すぐに同じ場所から
@@ -3588,9 +3609,11 @@ function onDown(e) {
   if (isTouch && fingerToGesture(e)) return gestureDown(e);
   // ペンで書いている最中・直後の指は手のひらとみなして無視する
   if (isTouch && palmRecent()) return;
-  // 指でも、投げ縄で選んだものは動かせる・枠のつまみはつかめるようにする(枠の外は今までどおりスクロール)
+  // 指でも、投げ縄で選んだものは動かせる・枠のつまみはつかめるようにする。
+  // 「指でも囲む」がオンなら、枠の外も1本の指で囲める(スクロールは2本指)。オフなら枠の外はスクロール
   const onSel = isTouch && S.tool === 'lasso' && S.sel && (e.target.closest?.('.sel-h') || inSelection(e));
-  if (isTouch && !fingerDraws() && !onSel) return gestureDown(e);
+  const fingerLasso = isTouch && S.tool === 'lasso' && S.lasso.finger;
+  if (isTouch && !fingerDraws() && !onSel && !fingerLasso) return gestureDown(e);
   if (isTouch && touches.size) return gestureDown(e); // 2本指のスクロール・拡大の途中に、ほかの指が触れた
   if (e.pointerType === 'pen') {
     // 手のひらを先に置いていた場合: 指の操作(スクロール・ズーム、選んだものを動かしている途中)を止める
@@ -3632,7 +3655,7 @@ function onDown(e) {
   if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 5) return;
   const pageEl = e.target.closest?.('.page');
   // ページの外で指が触れた: 指で書くときも、そこからはスクロールにする(2本目の指が来たら拡大)
-  if (!pageEl || e.target.closest('.page-foot')) { if (e.pointerType === 'touch' && !e.zw && fingerDraws()) gestureDown(e); return; }
+  if (!pageEl || e.target.closest('.page-foot')) { if (e.pointerType === 'touch' && !e.zw && (fingerDraws() || fingerLasso)) gestureDown(e); return; }
   const v = S.views.get(pageEl.dataset.id);
   if (!v || !v.ready) return;
   e.preventDefault();
@@ -3651,8 +3674,8 @@ function onDown(e) {
     showEraserRing(e);
     eraseAt(e);
   } else if (S.tool === 'text' || S.tool === 'sticky') {
-    // 離したときに、押した所へ文字を打つ・付箋を貼る(動かしたら何もしない)
-    active = { id: e.pointerId, v, kind: 'texttap', x, y, cx: e.clientX, cy: e.clientY };
+    // 離したときに、押した所へ文字を打つ・付箋を貼る。テキストボックス・付箋・画像の上から動かしたら、それを動かす
+    active = { id: e.pointerId, v, kind: 'texttap', x, y, cx: e.clientX, cy: e.clientY, touch: isTouch, item: itemAt(v, x, y)?.id };
   } else if (S.tool === 'lasso') {
     const b = S.sel && S.sel.pageId === v.pg.id && S.sel.box;
     const h = b && e.target.closest('.sel-h');
@@ -3661,6 +3684,11 @@ function onDown(e) {
       const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
       if (h.dataset.h === 'rot') {
         active = { id: e.pointerId, v, kind: 'rotate', cx, cy, a0: Math.atan2(y - cy, x - cx), m: TF.IDENTITY };
+      } else if (h.dataset.h.length === 1) {
+        // 辺のつまみ(部品を1つだけ選んでいるとき): その辺だけを動かして、幅か高さを変える。文字の大きさは変えない
+        const st = S.note.strokes.get([...S.sel.ids][0]);
+        if (!st || !st.alive || !isItem(st.data)) return;
+        active = { id: e.pointerId, v, kind: 'resize', edge: h.dataset.h, st, r0: itemRect(styleOf(st), st.off), sx: x, sy: y, r: null };
       } else {
         const c = h.dataset.h; // nw / ne / se / sw
         const ax = c.includes('w') ? b.x1 : b.x0, ay = c.includes('n') ? b.y1 : b.y0;
@@ -3670,8 +3698,8 @@ function onDown(e) {
     } else if (b && (isTouch ? inSelection(e) : x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1)) { // 指は少し広めにつかめる
       active = { id: e.pointerId, v, kind: 'move', sx: x, sy: y, dx: 0, dy: 0, cx: e.clientX, cy: e.clientY, touch: isTouch };
     } else {
-      clearSelection();
-      active = { id: e.pointerId, v, kind: 'lasso', poly: [[x, y]], sx: x, sy: y, cx: e.clientX, cy: e.clientY };
+      // 今の選択は、囲み始めたとき(動かしたとき)に外す。指は2本指の拡大・手のひらのこともあるので、押しただけでは外さない
+      active = { id: e.pointerId, v, kind: 'lasso', poly: [[x, y]], sx: x, sy: y, cx: e.clientX, cy: e.clientY, touch: isTouch };
     }
   } else {
     const st = toolState();
@@ -3737,7 +3765,7 @@ function onMove(e) {
     }
     else if (a.kind === 'lasso') {
       const p = pagePoint(a.v, ev);
-      if (Math.hypot(ev.clientX - a.cx, ev.clientY - a.cy) > 6) a.dragged = true;
+      if (!a.dragged && Math.hypot(ev.clientX - a.cx, ev.clientY - a.cy) > (a.touch ? 10 : 6)) { a.dragged = true; clearSelection(); } // 指はペンより揺れる
       if (S.lasso.mode === 'rect') {
         a.poly = [[a.sx, a.sy], [p[0], a.sy], [p[0], p[1]], [a.sx, p[1]]];
         continue;
@@ -3763,6 +3791,19 @@ function onMove(e) {
       const [x, y] = pagePoint(a.v, ev);
       a.dx = x - a.sx;
       a.dy = y - a.sy;
+    } else if (a.kind === 'resize') {
+      const [x, y] = pagePoint(a.v, ev);
+      a.r = resizedRect(a, x - a.sx, y - a.sy);
+    } else if (a.kind === 'texttap' && a.item && Math.hypot(ev.clientX - a.cx, ev.clientY - a.cy) >= (a.touch ? 10 : 6)) {
+      // テキスト・付箋の道具で、部品の上から動かし始めた: その部品を動かす
+      const st = S.note.strokes.get(a.item);
+      if (!st || !st.alive) { a.item = null; continue; }
+      S.sel = { pageId: a.v.pg.id, ids: new Set([st.id]), tmp: true, prev: S.sel }; // tmp: 動かし終えたら元の選択に戻す
+      drawSelection();
+      Object.assign(a, { kind: 'move', sx: a.x, sy: a.y, dx: 0, dy: 0 });
+      const [x, y] = pagePoint(a.v, ev);
+      a.dx = x - a.sx;
+      a.dy = y - a.sy;
     }
   }
   if (a.kind === 'erase') showEraserRing(e);
@@ -3771,6 +3812,7 @@ function onMove(e) {
   if (a.kind === 'move') requestLive(() => { if (!S.sel) return; paintInk(a.v, null, { ids: S.sel.ids, dx: a.dx, dy: a.dy }); drawSelection(a.dx, a.dy); });
   if (a.kind === 'shape') requestLive(() => { const d = shapeData(a); paintLive(a.v, d ? strokeSvg('live', d, geometry(d)) : ''); });
   if (a.kind === 'scale' || a.kind === 'rotate') requestLive(() => previewTransform(a.v, a.m, a.kind === 'rotate' ? `${a.deg || 0}°` : ''));
+  if (a.kind === 'resize' && a.r) requestLive(() => previewResize(a));
 }
 
 // 拡大縮小・回転の途中経過: 選んだ線と枠に行列をかけて見せるだけ(確定は指を離したとき)
@@ -4029,7 +4071,22 @@ async function onUp(e) {
   if (a.kind === 'lasso') {
     paintLive(a.v, '');
     // 囲まずに軽く押しただけ: コピーしたものがあれば、その場所に「貼り付け」を出す
-    if (!a.dragged) { if (S.clip) showPasteChip(a.v, a.sx, a.sy); return; }
+    if (e.type === 'pointercancel') return; // 手のひらと判断されて取り消された: 何もしない(選択もそのまま)
+    if (!a.dragged) {
+      // 指で軽く押した: テープならめくる・戻す(付箋の上に貼ったテープも、めくるほうを先にする)
+      if (a.touch && toggleTapeAt(a.v, a.sx, a.sy)) return;
+      // 軽く押した所に画像・テキストボックス・付箋があれば、それを選ぶ(いちばん上のもの)
+      const pick = S.lasso.pick;
+      const hit = itemAt(a.v, a.sx, a.sy, (d) => pick[d.tool === 'image' ? 'image' : 'text'] !== false);
+      if (hit) {
+        S.sel = { pageId: a.v.pg.id, ids: new Set([hit.id]) };
+        refreshToolbar();
+        drawSelection();
+      } else if (!a.touch) clearSelection(); // ペン・マウスで何もない所を押した: 選択を外す(指は手のひらのこともあるので外さない)
+      // コピーしたものがあれば、その場所に「貼り付け」を出す
+      if (S.clip && !hit && (!a.touch || !S.sel)) showPasteChip(a.v, a.sx, a.sy);
+      return;
+    }
     if (a.poly.length < 3) return;
     const pick = S.lasso.pick;
     const kind = (d) => (d.tool === 'image' ? 'image' : d.tool === 'text' ? 'text' : d.tool === 'marker' ? 'marker' : d.tool === 'tape' ? 'tape' : 'pen');
@@ -4044,26 +4101,34 @@ async function onUp(e) {
   }
   if (a.kind === 'move') {
     if (!S.sel) { paintInk(a.v); return; } // 動かしている間に選択が外れた(削除・切り取りなど)
+    // テキスト・付箋の道具で部品をじかに動かしたときは、動かし終えたら選択を外す(枠は動かしている間だけ出す)
+    const tmp = S.sel.tmp;
+    const done = () => { paintInk(a.v); if (tmp) endTmpSelection(); else drawSelection(); };
     // 途中で入力が取り消されたとき(iPad が手のひらと判断したときなど)は、動かさないで元に戻す
-    if (e.type === 'pointercancel') { paintInk(a.v); drawSelection(); return; }
+    if (e.type === 'pointercancel') return done();
     // 指で軽く押しただけ(指はペンより揺れるので、画面上で 10px 未満): 動かさない。テープならめくる
     if (a.touch && Math.hypot(e.clientX - a.cx, e.clientY - a.cy) < 10) {
-      paintInk(a.v); drawSelection();
-      toggleTapeAt(a.v, a.sx, a.sy);
+      done();
+      if (!tmp) toggleTapeAt(a.v, a.sx, a.sy);
       return;
     }
-    if (Math.abs(a.dx) < 0.5 && Math.abs(a.dy) < 0.5) return;
+    if (Math.abs(a.dx) < 0.5 && Math.abs(a.dy) < 0.5) return done();
     const before = {}, after = {};
     for (const id of S.sel.ids) {
       const st = S.note.strokes.get(id);
+      if (!st || !st.alive) continue;
       before[id] = st.off;
       after[id] = [Math.round((st.off[0] + a.dx) * 10) / 10, Math.round((st.off[1] + a.dy) * 10) / 10];
     }
+    if (!Object.keys(after).length) return done();
     pushUndo({ undo: [['stroke.tf', { tf: before }]], redo: [['stroke.tf', { tf: after }]], pages: [a.v.pg.id] });
     await commit([mk('stroke.tf', { tf: after })]);
-    paintInk(a.v);
-    drawSelection();
+    done();
     return;
+  }
+  if (a.kind === 'resize') {
+    if (e.type === 'pointercancel' || !a.r) { paintLive(a.v, ''); paintInk(a.v); drawSelection(); return; }
+    return finishResize(a);
   }
   clearTimeout(a.holdTimer);
   if (e.pointerType === 'pen' && e.type === 'pointercancel' && !a.shaped && a.d.pts.length) {
@@ -4203,7 +4268,12 @@ function shapeData(a) {
 // ---------- マスキングテープ ----------
 // (x, y) にあるテープをめくる・戻す。テープがあれば true
 function toggleTapeAt(v, x, y) {
-  const hit = strokesOf(S.note, v.pg.id).reverse().find((st) => st.data.tool === 'tape' && strokeHit(st, x, y, 2 / S.zoom));
+  // 上から順に見て、テープより先に部品(付箋・画像など)に当たったら、テープはその下に隠れている
+  let hit = null;
+  for (const st of paintOrder(strokesOf(S.note, v.pg.id)).reverse()) {
+    if (isItem(st.data)) { const r = itemRect(st.data, st.off); if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) break; continue; }
+    if (st.data.tool === 'tape' && strokeHit(st, x, y, 2 / S.zoom)) { hit = st; break; }
+  }
   if (!hit) return false;
   if (S.revealed.has(hit.id)) S.revealed.delete(hit.id); else S.revealed.add(hit.id);
   paintInk(v);
@@ -4331,10 +4401,7 @@ function textData(t) {
 
 // テキストの道具で押した: 文字があればそれを書き直す、なければ新しく置く
 function textTap(v, x, y) {
-  const hit = strokesOf(S.note, v.pg.id).reverse().find((st) => st.data.tool === 'text' && (() => {
-    const r = itemRect(st.data, st.off);
-    return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
-  })());
+  const hit = itemAt(v, x, y, (d) => d.tool === 'text');
   if (hit) return openTextEditor(v, hit);
   if (S.tool === 'sticky') return placeSticky(v, x, y);
   const d = textData(S.text);
@@ -4364,8 +4431,9 @@ function openTextEditor(v, st, d0) {
   v.el.appendChild(ta);
   // 取り込んだテキスト(bg なし)は、書き直しても元の枠の高さより小さくしない(付箋などの見た目を保つ)
   // 付箋は四角のまま(文字が少なくても小さくしない)
-  const keep = isSticky(d) || (st && !st.data.bg) ? itemRect(d).h : 0;
-  S.edit = { v, id: st ? st.id : null, d, ta, keepH: keep, orig: st ? textKey(styleOf(st)) : null };
+  // 辺のつまみで文字より高くした枠も、その高さを保つ
+  const keep = isSticky(d) || (st && !st.data.bg) || (st && itemRect(d).h > textHeight(d) + 1) ? itemRect(d).h : 0;
+  S.edit = { v, id: st ? st.id : null, d, ta, keepH: keep, orig: st ? textKey(styleOf(st)) : null, noteId: S.note.id };
   if (st) paintInk(v, new Set([st.id])); // 書き直している間は、元の文字を隠す
   ta.addEventListener('input', () => { d.text = ta.value; sizeTextEditor(); });
   ta.addEventListener('keydown', (e) => {
@@ -4408,8 +4476,25 @@ async function commitText() {
   if (!ed) return;
   S.edit = null;
   const { v, d, ta, id } = ed;
-  ta.remove();
+  // 先にフォーカスを外して、変換中の文字を確定させてから読む。欄を消すのは少しあとにする
+  // (iPad で変換中・キーボードが出ている間に、フォーカスのある欄をすぐ消すと、アプリが落ちることがある)
+  try { ta.blur(); } catch {}
+  ta.readOnly = true;
+  ta.classList.add('closing');
+  setTimeout(() => ta.remove(), 250);
   refreshToolbar();
+  try {
+    await saveText(ed);
+  } finally {
+    // 書いている間にほかの端末の変更が届いていたら、保存し終えてから描き直す(もう次の欄を書いているなら、それを書き終えてから)
+    if (ed.remote) {
+      if (S.edit) S.edit.remote = true;
+      else if (S.note && S.note.id === ed.noteId) await onRemoteChange(new Set([ed.noteId]));
+    }
+  }
+}
+async function saveText(ed) {
+  const { v, d, ta, id } = ed;
   const text = (ta.value || '').replace(/\s+$/, '');
   const old = id && S.note.strokes.get(id);
   const oldText = old ? styleOf(old).text : null;
@@ -4631,11 +4716,19 @@ function drawSelection(dx = 0, dy = 0) {
   Object.assign(el.style, { left: (b.x0 + dx) * z + 'px', top: (b.y0 + dy) * z + 'px', width: (b.x1 - b.x0) * z + 'px', height: (b.y1 - b.y0) * z + 'px' });
   // 枠が画面の上にはみ出すときは、ボタンの列を枠の下に出す
   const below = (b.y0 + dy) * z < 56;
-  el.innerHTML = `<div class="sel-bar${below ? ' below' : ''}"><span class="sel-label">${selLabel()}</span>`
+  // 部品(画像・テキストボックス・付箋)を1つだけ選んでいるとき: 辺のつまみで幅・高さを変えられる。
+  // 部品は傾けられないので、回転のつまみは出さない
+  const one = singleItem();
+  el.classList.toggle('one-item', !!one);
+  el.innerHTML = `<div class="sel-bar${below && !one ? ' below' : ''}${below && one ? ' below one' : ''}"><span class="sel-label">${selLabel()}</span>`
     + '<button data-a="cut">切り取り</button><button data-a="copy">コピー</button><button data-a="dup">複製</button>'
+    + '<button data-a="order" aria-haspopup="menu">重ね順</button>'
     + '<button data-a="del" class="danger">削除</button><button data-a="off" aria-label="選択解除" title="選択解除">✕</button></div>'
-    + ['nw', 'ne', 'se', 'sw'].map((c) => `<span class="sel-h sel-${c}" data-h="${c}" title="ドラッグで拡大・縮小"></span>`).join('')
-    + '<span class="sel-rot-line"></span><span class="sel-h sel-rot" data-h="rot" title="ドラッグで回転"></span>';
+    + ['nw', 'ne', 'se', 'sw'].map((c) => `<span class="sel-h sel-${c}" data-h="${c}" title="${one && one.data.tool === 'text' ? 'ドラッグで文字ごと拡大・縮小' : 'ドラッグで拡大・縮小'}"></span>`).join('')
+    + (one
+      ? ['n', 'e', 's', 'w'].map((c) => `<span class="sel-h sel-edge sel-${c}" data-h="${c}" title="${c === 'e' || c === 'w' ? 'ドラッグで幅を変える' : 'ドラッグで高さを変える'}"></span>`).join('')
+      : '<span class="sel-rot-line"></span><span class="sel-h sel-rot" data-h="rot" title="ドラッグで回転"></span>');
+  el.querySelector('[data-a=order]').onclick = (ev) => orderMenu(ev.currentTarget);
   el.querySelector('[data-a=cut]').onclick = cutSelection;
   el.querySelector('[data-a=copy]').onclick = copySelection;
   el.querySelector('[data-a=del]').onclick = deleteSelection;
@@ -4647,6 +4740,132 @@ function drawSelection(dx = 0, dy = 0) {
   const left = (b.x0 + dx) * z, pw = v.el.clientWidth, bw = bar.offsetWidth;
   if (left + bw > pw - 4) bar.style.left = Math.max(-left + 4, pw - 4 - left - bw) + 'px';
   if (left < 4) bar.style.left = 4 - left + 'px';
+}
+
+// 選んでいるのが部品1つだけなら、その部品
+function singleItem() {
+  if (!S.sel || S.sel.ids.size !== 1) return null;
+  const st = S.note.strokes.get([...S.sel.ids][0]);
+  return st && st.alive && isItem(st.data) ? st : null;
+}
+
+// (x, y) にある部品のうち、いちばん上に描かれているもの。ok で種類を絞れる
+function itemAt(v, x, y, ok = () => true) {
+  const list = paintOrder(strokesOf(S.note, v.pg.id));
+  for (let i = list.length - 1; i >= 0; i--) {
+    const st = list[i], d = st.data;
+    if (!isItem(d) || !ok(d)) continue;
+    const r = itemRect(d, st.off);
+    if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return st;
+  }
+  return null;
+}
+
+// ---------- 部品の幅・高さを変える(辺のつまみ) ----------
+const MIN_ITEM = 16; // いちばん小さい幅・高さ(pt)
+// つまみを (dx, dy) 動かしたときの四角。向かいの辺は動かさない。
+// テキストボックス・付箋は文字の大きさを変えずに枠だけを変え、高さは文字が全部入るよう広げる
+function resizedRect(a, dx, dy) {
+  const r = a.r0, d = styleOf(a.st), text = d.tool === 'text';
+  const minW = text ? Math.max(MIN_ITEM, (d.size || 16) + (d.pad || 0) * 2) : MIN_ITEM;
+  let { x, y, w, h } = r;
+  if (a.edge === 'e') w = Math.max(minW, r.w + dx);
+  if (a.edge === 'w') { w = Math.max(minW, r.w - dx); x = r.x + r.w - w; }
+  if (a.edge === 's') h = Math.max(MIN_ITEM, r.h + dy);
+  if (a.edge === 'n') { h = Math.max(MIN_ITEM, r.h - dy); y = r.y + r.h - h; }
+  if (text) {
+    const need = textHeight({ ...d, pts: cornerPts(x, y, w, h) });
+    // アプリで置いたテキストボックスは、幅を変えたら高さを文字に合わせる。付箋・取り込んだテキストは小さくしない
+    const keep = isSticky(d) || !d.bg;
+    if (a.edge === 'e' || a.edge === 'w') h = keep ? Math.max(r.h, need) : need;
+    else if (h < need) { h = need; if (a.edge === 'n') y = r.y + r.h - h; }
+  }
+  return { x, y, w, h };
+}
+function resizedData(a, st = a.st) {
+  const r = a.r;
+  return { ...styleOf(st), pts: cornerPts(r.x, r.y, r.w, r.h) };
+}
+// 途中経過: 元の部品を隠して、変えたあとの形を上に重ねて見せる
+function previewResize(a) {
+  if (!S.sel || !a.r) return;
+  paintInk(a.v, new Set([a.st.id]));
+  paintLive(a.v, itemSvg('resizing', resizedData(a)));
+  const box = document.querySelector('.sel-box'), z = S.zoom;
+  if (box) {
+    box.classList.add('busy');
+    Object.assign(box.style, { left: a.r.x * z + 'px', top: a.r.y * z + 'px', width: a.r.w * z + 'px', height: a.r.h * z + 'px' });
+  }
+}
+// 確定: 元の部品を消して、新しい大きさの部品を足す(拡大縮小と同じ記録のしかた。古いバージョンでも同じ形に見える)
+async function finishResize(a) {
+  const v = a.v, st = S.note.strokes.get(a.st.id), r = a.r, r0 = a.r0; // 途中でほかの端末の変更が届いても、今の状態を見る
+  paintLive(v, '');
+  if (!S.sel || !st || !st.alive || (Math.abs(r.w - r0.w) < 0.5 && Math.abs(r.h - r0.h) < 0.5 && Math.abs(r.x - r0.x) < 0.5 && Math.abs(r.y - r0.y) < 0.5)) {
+    paintInk(v);
+    drawSelection();
+    return;
+  }
+  const nd = { ...resizedData(a, st), id: newId() };
+  pushUndo({
+    undo: [['stroke.del', { ids: [nd.id] }], ['stroke.undel', { ids: [st.id] }]],
+    redo: [['stroke.del', { ids: [st.id] }], ['stroke.undel', { ids: [nd.id] }]],
+    pages: [v.pg.id],
+    sel: { undo: [st.id], redo: [nd.id] },
+  });
+  await commit([mk('stroke.del', { ids: [st.id] }), mk('item.add', { s: nd })]);
+  S.sel = { pageId: v.pg.id, ids: new Set([nd.id]) };
+  paintInk(v);
+  drawSelection();
+}
+
+// ---------- 重ね順(最前面・最背面) ----------
+function orderMenu(anchor) {
+  openPopover(anchor, (body, close) => menu(body, [
+    { icon: 'up', label: '最前面へ', attrs: { 'data-order': 'front' }, onClick: () => reorderSelection(true) },
+    { icon: 'down', label: '最背面へ', attrs: { 'data-order': 'back' }, onClick: () => reorderSelection(false) },
+  ], close));
+}
+// 選んだものを、ページのいちばん上(前)・いちばん下(後ろ)へ。
+// 元のものを消して、重ね順(z)を付けた写しを足す(新しい種類の op を足さないので、古いバージョンでも消えたり重なったりしない。
+// z を知らない古いバージョンでは、部品は今までどおり手書きの下に出る)
+async function reorderSelection(front) {
+  if (!S.sel) return;
+  const pid = S.sel.pageId, v = S.views.get(pid);
+  const all = paintOrder(strokesOf(S.note, pid));
+  const sel = all.filter((st) => S.sel.ids.has(st.id));
+  if (!sel.length || !v) return;
+  const rest = all.filter((st) => !S.sel.ids.has(st.id));
+  const n = sel.length;
+  if ((front ? all.slice(-n) : all.slice(0, n)).every((st) => S.sel.ids.has(st.id))) {
+    toast(front ? 'すでにいちばん前にあります' : 'すでにいちばん後ろにあります');
+    return;
+  }
+  const layers = rest.map((st) => layerOf(st.data));
+  // 前へ: 手書きと同じ段(1)以上の、いちばん上の段。同じ段の中では新しく足したものが上になる。
+  // このあとに書いた線は、さらにその上に重なる
+  const z = front ? Math.max(1, ...layers) : Math.min(0, ...layers) - 1;
+  const oldIds = [], ops = [], newIds = new Set();
+  for (const st of sel) { // 今の重なりの順のまま足す(選んだものどうしの上下は変えない)
+    const nd = { ...TF.transformData(styleOf(st), st.off, TF.IDENTITY), id: newId(), z };
+    if (!isItem(nd) && z === 1) delete nd.z; // 線のふだんの段
+    oldIds.push(st.id);
+    newIds.add(nd.id);
+    ops.push(mk(addType(nd), { s: nd }));
+    if (S.revealed.has(st.id)) S.revealed.add(nd.id); // めくったテープはめくったまま
+  }
+  ops.unshift(mk('stroke.del', { ids: oldIds }));
+  const nids = [...newIds];
+  pushUndo({
+    undo: [['stroke.del', { ids: nids }], ['stroke.undel', { ids: oldIds }]],
+    redo: [['stroke.del', { ids: oldIds }], ['stroke.undel', { ids: nids }]],
+    pages: [pid],
+    sel: { undo: oldIds, redo: nids },
+  });
+  await commit(ops);
+  S.sel = { pageId: pid, ids: newIds };
+  paintInk(v);
+  drawSelection();
 }
 
 // 押した所が、選んでいる枠の中か(指で動かすときに使う。細い線だけを選んだときもつかめるよう、少し広めに見る)

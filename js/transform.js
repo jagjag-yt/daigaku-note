@@ -93,7 +93,8 @@ export function transformData(d, off, m) {
     if (d.tool === 'text') {
       // 文字の大きさ・余白・枠は、縦横の倍率の小さいほうに合わせる(文字がはみ出さないように)
       const k = Math.min(t.sx, t.sy);
-      if (d.size) out.size = r2(d.size * k);
+      // 拡大縮小では、文字の大きさを 2〜300pt にとどめる(極端に大きな文字は、iPad で描くのに大量のメモリを使う)
+      if (d.size) out.size = k === 1 ? d.size : r2(Math.min(Math.max(300, d.size), Math.max(Math.min(2, d.size), d.size * k)));
       if (d.pad != null) out.pad = r2(d.pad * k);
       if (d.padT != null) out.padT = r2(d.padT * k);
       if (d.radius) out.radius = r2(d.radius * k);

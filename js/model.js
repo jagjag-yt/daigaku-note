@@ -263,6 +263,15 @@ export function strokesOf(note, pageId, hidden) {
   return out;
 }
 
+// 重ね順: 線と部品(画像・テキスト・付箋)を描く順番。layer の小さいものから描き、同じ layer の中では足した順。
+// layer はデータの z(最前面・最背面で付ける)。z の無いものは、部品が 0・線が 1(部品は手書きの下に置く)。
+// z を知らないアプリの古いバージョンでは、今までどおり部品が手書きの下に出る
+export const layerOf = (d) => (typeof d.z === 'number' && Number.isFinite(d.z) ? d.z : isItemData(d) ? 0 : 1);
+export function paintOrder(list) {
+  // list は足した順に並んでいる(strokesOf)。並べ替えは安定なので、同じ layer の中の順はそのまま
+  return list.some((e) => layerOf(e.data) !== 1) ? [...list].sort((a, b) => layerOf(a.data) - layerOf(b.data)) : list;
+}
+
 export function buildLibrary(noteOps) {
   const map = new Map();
   for (const op of noteOps) {

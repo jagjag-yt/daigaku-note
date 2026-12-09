@@ -1,4 +1,4 @@
-// 投げ縄で選んだもの: ペンを使ったあと(指はスクロールになる)でも、枠の中を指でなぞると動かせるか。
+// 投げ縄で選んだもの(「指でも囲む」がオフのとき): ペンを使ったあと(指はスクロールになる)でも、枠の中を指でなぞると動かせるか。
 // 枠の外の指はスクロールのままか。「切り取り」などのボタンは、ペン(iPad の stylus の touchstart)で押しても
 // touchstart が止められず、押せるか。
 //   URL=http://localhost:8124/ node test/lasso-touch.cjs
@@ -27,8 +27,13 @@ const { chromium } = require('playwright');
   await run(line(1, Array.from({ length: 11 }, (_, i) => [i * 10, 0])));
   // 投げ縄で囲む
   await page.click('#tool-lasso');
+  // このテストは「指でも囲む」をオフにしたとき(枠の外の指はスクロール)を確かめる。オンのときは test/objects.cjs
+  await page.click('#tool-lasso');
+  await page.click('[data-opt=finger]');
+  await page.keyboard.press('Escape');
   await run(line(2, [[-30, -30], [130, -30], [130, 30], [-30, 30], [-30, -30]]));
   await page.waitForTimeout(800); // 手のひらとみなす時間を過ぎてから指で触る
+  await page.evaluate(() => { document.querySelector('#toast').hidden = true; }); // 初めてペンを使ったときの案内が指の位置に重ならないように
   const res = {};
   res.selected = await page.locator('.sel-box').count();
   // 枠のページの中での位置(スクロールの慣性に左右されない)

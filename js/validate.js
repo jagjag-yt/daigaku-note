@@ -48,6 +48,7 @@ function cleanStroke(s) {
   if (out.nib !== undefined && (typeof out.nib !== 'string' || !/^[a-z-]{1,20}$/.test(out.nib))) delete out.nib;
   if (out.width !== undefined && !isNum(out.width)) out.width = 1;
   if (out.size !== undefined && !isNum(out.size)) out.size = 16;
+  if (out.z !== undefined && !isNum(out.z)) delete out.z; // 重ね順
   if (out.hash !== undefined && !isHash(out.hash)) return null;
   // 画像の種類は決まったものだけ(text/html などの Blob を作らせない)
   if (out.mime !== undefined && !IMAGE_TYPES.has(out.mime)) delete out.mime;

@@ -1,6 +1,6 @@
 // PDF の読み込み(pdf.js)と書き出し(pdf-lib)。どちらも使うときだけ読み込む。
 import * as db from './db.js';
-import { pagesOf, strokesOf, styleOf, bgOf } from './model.js';
+import { pagesOf, strokesOf, styleOf, bgOf, paintOrder } from './model.js';
 import { centerline, outline, smoothClosedPath, linePath, variableWidth, dashArray, PENCIL_ALPHA } from './ink.js';
 import { templatePrims, paperColor } from './templates.js';
 import { isItem, itemRect, textPng } from './items.js';
@@ -179,37 +179,38 @@ export async function exportPdf(note, pageIds = null) {
     const toPdf = viewToPdf(page, pg);
     const k = toPdf.k;
     const rot = (((page.getRotation().angle || 0) % 360) + 360) % 360;
-    const all = strokesOf(note, pg.id);
-    // 画像・テキストボックスは手書きの下に置く
-    for (const e of all) {
-      if (!isItem(e.data)) continue;
-      const d = styleOf(e);
-      let img, r = itemRect(d, e.off), w = r.w, h = r.h;
-      try {
-        if (d.tool === 'image') {
-          const f = await db.getFile(d.hash);
-          if (!f) continue;
-          img = await embedImage(out, f, images);
-        } else {
-          const t = await textPng(d);
-          img = await out.embedPng(t.bytes);
-          w = t.w;
-          h = t.h;
-        }
-      } catch (err) {
-        console.warn('PDF に入れられない部品を飛ばしました', err);
-        continue;
-      }
-      if (!img) continue;
-      // 部品の左下の角を基準に置き、ページの回転の分だけ逆に回す
-      const [X, Y] = toPdf(r.x, r.y + h);
-      page.drawImage(img, { x: X, y: Y, width: w * toPdf.kx, height: h * toPdf.ky, rotate: L.degrees(rot) });
-    }
+    // 画面と同じ順番で重ねる(ふだんは画像・テキストボックスが手書きの下。最前面・最背面にしたものはその位置)
+    const all = paintOrder(strokesOf(note, pg.id));
     // 線のつなぎ目を丸くする(画面と同じ。尖ったつなぎ目だと、急に折り返す太い線から角が飛び出す)
     const roundJoin = L.setLineJoin && L.LineJoinStyle;
-    if (roundJoin) page.pushOperators(L.pushGraphicsState(), L.setLineJoin(L.LineJoinStyle.Round));
+    let joined = false; // 丸いつなぎ目の設定を積んでいるか(部品を描く前に戻す)
     for (const e of all) {
-      if (isItem(e.data)) continue;
+      if (isItem(e.data)) {
+        if (joined) { page.pushOperators(L.popGraphicsState()); joined = false; }
+        const d = styleOf(e);
+        let img, r = itemRect(d, e.off), w = r.w, h = r.h;
+        try {
+          if (d.tool === 'image') {
+            const f = await db.getFile(d.hash);
+            if (!f) continue;
+            img = await embedImage(out, f, images);
+          } else {
+            const t = await textPng(d);
+            img = await out.embedPng(t.bytes);
+            w = t.w;
+            h = t.h;
+          }
+        } catch (err) {
+          console.warn('PDF に入れられない部品を飛ばしました', err);
+          continue;
+        }
+        if (!img) continue;
+        // 部品の左下の角を基準に置き、ページの回転の分だけ逆に回す
+        const [X, Y] = toPdf(r.x, r.y + h);
+        page.drawImage(img, { x: X, y: Y, width: w * toPdf.kx, height: h * toPdf.ky, rotate: L.degrees(rot) });
+        continue;
+      }
+      if (roundJoin && !joined) { page.pushOperators(L.pushGraphicsState(), L.setLineJoin(L.LineJoinStyle.Round)); joined = true; }
       const d = styleOf(e);
       const [ox, oy] = e.off;
       // SVG のパスは y が下向きなので、PDF の座標 (X, Y) を (X, -Y) にして原点に置く
@@ -231,7 +232,7 @@ export async function exportPdf(note, pageIds = null) {
         });
       }
     }
-    if (roundJoin) page.pushOperators(L.popGraphicsState());
+    if (joined) page.pushOperators(L.popGraphicsState());
   }
   return out.save();
 }
