@@ -54,7 +54,7 @@ const PEN_NIBS = {
 };
 const PEN_DEFAULTS = { nib: 'fountain', sens: 50, stab: 0, dash: '', shape: '' }; // shape: ドラッグで描く図形(空ならふつうに書く)
 
-const APP_VERSION = 'v63'; // sw.js の VERSION と合わせる
+const APP_VERSION = 'v65'; // sw.js の VERSION と合わせる
 const MAX_TABS = 12; // 開いておけるタブの数
 const DEFAULT_HIDDEN = ['laser']; // 最初は隠しておく道具(設定やその他のメニューから使う)
 
@@ -835,7 +835,8 @@ function bindLibrary() {
         const parts = [`${r.pages}ページ`, `手書き${r.strokes}本`];
         if (r.images) parts.push(`画像${r.images}枚`);
         if (r.texts) parts.push(`テキスト${r.texts}個`);
-        const skipped = r.skippedImages ? `。表示できない形式の画像${r.skippedImages}枚は取り込んでいません` : '';
+        let skipped = r.skippedImages ? `。表示できない形式の画像${r.skippedImages}枚は取り込んでいません` : '';
+        if (r.lostPages) skipped += `。${r.lostPages}ページは背景のPDFがファイルの中に見つからなかったため、白紙で取り込みました`;
         toast(`「${r.title}」を取り込みました(${parts.join('、')})${skipped}`, skipped ? 8000 : 5000);
         if (files.length === 1) location.hash = '#/note/' + r.noteId;
         else showLibrary();
