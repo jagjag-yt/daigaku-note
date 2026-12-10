@@ -44,3 +44,17 @@ test('ページの順番と削除', () => {
   const ops = [A.make('n', 'note.create', { title: 'x' }), pg('p1', 1), pg('p3', 3), pg('p2', 2), A.make('n', 'page.delete', { pageId: 'p3' })];
   assert.deepEqual(pagesOf(buildNote('n', ops)).map((p) => p.id), ['p1', 'p2']);
 });
+
+test('重ね順: 部品は手書きの下、z を付けたものはその段。同じ段の中は足した順', async () => {
+  const { paintOrder, layerOf } = await import('../js/model.js');
+  const e = (id, d) => ({ id, data: d });
+  const ink = { tool: 'pen' }, item = { tool: 'text' };
+  assert.equal(layerOf(ink), 1);
+  assert.equal(layerOf(item), 0);
+  assert.equal(layerOf({ tool: 'text', z: 1 }), 1);
+  assert.equal(layerOf({ tool: 'pen', z: NaN }), 1); // 変な値はふだんの段
+  const list = [e('a', ink), e('b', item), e('c', { tool: 'text', z: 1 }), e('d', ink), e('e', { tool: 'pen', z: -1 })];
+  assert.deepEqual(paintOrder(list).map((x) => x.id), ['e', 'b', 'a', 'c', 'd']);
+  const plain = [e('a', ink), e('d', ink)];
+  assert.equal(paintOrder(plain), plain); // 線だけなら並べ替えない
+});
