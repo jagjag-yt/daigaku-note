@@ -3,7 +3,9 @@
 // .goodnotes は ZIP。中身は「長さ付き protobuf レコード」を並べたファイル群:
 //   index.events.pb … 文書の名前、ページ(並び順・用紙)、用紙(添付PDFと大きさ)などの変更記録
 //   notes/<ID>      … ページごとの手書き。線の座標は Apple の LZ4 形式(bv41)で圧縮されている
-//   attachments/<ID>… 用紙や読み込んだ PDF・画像そのもの
+//   attachments/<ファイル名>… 用紙や読み込んだ PDF・画像そのもの。
+//     ファイル名は添付IDと同じとは限らない(新しめのファイルは中身ごとの名前)。
+//     添付ID → ファイルの場所は index.attachments.pb と index.events.pb(フィールド6)に書いてある
 // notes/ のレコードは、いちばん外側のフィールド番号で種類が分かる(7 = 線、1 = 画像、20 = 付箋、21 = テキストボックス)。
 // 公式の仕様は公開されていないので、実際のファイルを調べて分かった範囲で読む。
 // 分からない部分(鉛筆などの質感、画像の回転・切り抜きなど)は取り込まない。
@@ -38,11 +40,20 @@ async function unzip(buf) {
     const start = local + 30 + lnl + lxl;
     files.set(name, { method, data: new Uint8Array(buf, start, csize) });
   }
+  // ZIP し直したもの(フォルダごと固めた・解凍ソフトが1段深くした)は、中身が「名前/index.events.pb」のように
+  // 1段以上下にある。index.events.pb がいちばん浅いところをノートの最上位として読む(同じ深さに2冊あれば ZIP の中で先のもの)。
+  // Mac の __MACOSX は見ない
+  let root = '';
+  if (!files.has('index.events.pb')) {
+    const found = [...files.keys()]
+      .filter((n) => n.endsWith('/index.events.pb') && !n.startsWith('__MACOSX/'))
+      .sort((a, b) => a.split('/').length - b.split('/').length);
+    if (found.length) root = found[0].slice(0, -'index.events.pb'.length);
+  }
   return {
-    has: (n) => files.has(n),
-    names: () => [...files.keys()],
+    has: (n) => files.has(root + n),
     async get(n) {
-      const f = files.get(n);
+      const f = files.get(root + n);
       if (!f) return null;
       if (f.method === 0) return f.data;
       if (f.method !== 8) throw new Error('対応していない圧縮形式です');
@@ -533,13 +544,21 @@ export async function importGoodnotes(file, recorder) {
   let title = file.name.replace(/\.goodnotes$/i, '');
   const papers = new Map(); // 用紙ID → { att, page, w, h, tpl }
   const pages = new Map(); // ページID → { paper, paperC, order, orderC }
+  const attFiles = new Map(); // 添付ID → ZIP の中の場所の候補(試す順)
   for (const rec of records(await zip.get('index.events.pb'))) {
     const top = pb(rec);
     for (const [f, vals] of top) {
       if (f === 1) continue;
       let body;
       try { body = pb(vals[0]); } catch { continue; }
-      if (f === 30) {
+      if (f === 6) {
+        // 添付: { 1:添付ID, 2:ファイル名, 5:大きさ, … }
+        const id = one(body, 1), name = one(body, 2);
+        if (id instanceof Uint8Array && name instanceof Uint8Array && name.length) {
+          const k = str(id);
+          attFiles.set(k, ['attachments/' + str(name), ...(attFiles.get(k) || [])]); // 後のレコードほど新しいので先に試す
+        }
+      } else if (f === 30) {
         const t = one(body, 2);
         if (t) { const tt = str(one(pb(t), 1)); if (tt) title = tt; }
       } else if (f === 2) {
@@ -565,15 +584,40 @@ export async function importGoodnotes(file, recorder) {
       }
     }
   }
+  // index.attachments.pb: { 1:添付ID, 2:"attachments/ファイル名" } の並び。こちらをいちばん先に試す
+  const attIndex = await zip.get('index.attachments.pb').catch(() => null);
+  if (attIndex) {
+    try {
+      for (const rec of records(attIndex)) {
+        const m = pb(rec);
+        const id = one(m, 1), path = one(m, 2);
+        if (id instanceof Uint8Array && path instanceof Uint8Array && path.length) {
+          attFiles.set(str(id), [str(path), ...(attFiles.get(str(id)) || [])]);
+        }
+      }
+    } catch { /* 読めないところから先は使わない(変更記録の添付レコードと、添付IDそのままの名前で探す) */ }
+  }
+  // 添付ID からデータを取り出す。候補を順に試し、最後はファイル名が添付IDと同じ古い形として探す
+  const attachment = async (id) => {
+    if (!id) return null;
+    for (const path of [...(attFiles.get(id) || []), 'attachments/' + id]) {
+      let data = null;
+      try { data = await zip.get(path); } catch { continue; } // 読めない圧縮形式なら次の候補へ
+      if (data) return data;
+    }
+    return null;
+  };
   const pageList = [...pages.entries()].filter(([, p]) => p.paper).sort((a, b) => (a[1].order < b[1].order ? -1 : a[1].order > b[1].order ? 1 : 0));
   if (!pageList.length) throw new Error('ページが見つかりませんでした');
 
   // 2) 用紙の PDF(白紙のテンプレート以外)を保存する
   const pdfHash = new Map();
+  const lostPapers = new Set(); // 添付IDはあるのに、ファイルが ZIP の中に見つからない用紙
   for (const paper of papers.values()) {
     if (pdfHash.has(paper.att)) continue;
-    const data = await zip.get('attachments/' + paper.att);
-    if (!data || data.length < 4 || String.fromCharCode(...data.subarray(0, 4)) !== '%PDF') continue;
+    const data = await attachment(paper.att);
+    if (!data) { if (paper.att) lostPapers.add(paper.att); pdfHash.set(paper.att, null); continue; }
+    if (data.length < 4 || String.fromCharCode(...data.subarray(0, 4)) !== '%PDF') { pdfHash.set(paper.att, null); continue; }
     // GoodNotes の白紙は描く命令のない小さな PDF なので、無地のページとして扱う。
     // (名前の「White」は紙の色なので、罫線のある用紙にも付いている。中身で見分ける)
     if (data.length < 4096 && (await isBlankPdf(data))) { pdfHash.set(paper.att, null); continue; }
@@ -589,13 +633,13 @@ export async function importGoodnotes(file, recorder) {
   const noteId = newId();
   const ops = [later(noteId, 'note.create', { title })];
   const pageIds = [];
-  let strokes = 0, images = 0, texts = 0, skippedImages = 0;
+  let strokes = 0, images = 0, texts = 0, skippedImages = 0, lostPages = 0;
   // 画像を保存する(同じ添付は一度だけ)
   const savedImages = new Map();
   const saveImage = async (att) => {
     if (savedImages.has(att)) return savedImages.get(att);
     let res = null;
-    const data = await zip.get('attachments/' + att);
+    const data = await attachment(att);
     const type = data && imageType(data);
     if (type) {
       const hash = await sha256(data);
@@ -609,6 +653,7 @@ export async function importGoodnotes(file, recorder) {
     const [gid, pg] = pageList[i];
     const paper = papers.get(pg.paper) || { w: 834.24, h: 1078.82 };
     const hash = pdfHash.get(paper.att);
+    if (lostPapers.has(paper.att)) lostPages++;
     const pageId = newId();
     pageIds.push(pageId);
     const bg = hash ? { type: 'pdf', hash, page: paper.page } : { type: 'blank', ruling: 'none' };
@@ -700,7 +745,7 @@ export async function importGoodnotes(file, recorder) {
   }
   const made = ops.map((o) => recorder.make(o.n, o.t, o.p));
   await db.putOps(cleanOps(made), recorder.clock); // 自分で作った op だが、念のため同じ確かめを通す(js/validate.js)
-  return { noteId, title, pages: pageList.length, strokes, images, texts, skippedImages, pageIds };
+  return { noteId, title, pages: pageList.length, strokes, images, texts, skippedImages, lostPages, pageIds };
 }
 
 // テスト用
