@@ -4236,18 +4236,22 @@ function scribblePlan(a) {
     if (sd.tool !== 'pen') continue;
     // bbox は太さの 1.5 倍ずつ広げてある(js/model.js bboxOf)ので、それを除いた大きさで見る
     const small = Math.max(b.x1 - b.x0, b.y1 - b.y0) - 3 * sd.width <= sd.width * 2 + 1;
+    // 線に沿ってこする(交わらない)ときは、ペン先の中心が線のインクの上(細い線でも画面上で 1.2px 以内)を通ったかで見る
+    const rOn = Math.max(0, 1.2 / k - sd.width / 2);
+    const along = [];
     runs.forEach((parts, j) => {
-      if (crossed.has(j)) return;
       for (const Q of parts) {
         // 交わったか。点(「・」)のような小さな線は交わりにくいので、真ん中が上を通ったかで見る
         if (small ? Q.some((_, i) => i % 3 === 0 && strokeHit(st, Q[i], Q[i + 1], half)) : SC.crosses(Q, sd.pts, st.off[0], st.off[1])) { crossed.add(j); return; }
-        // 線に沿ってこすった(交わらない): 往復の真ん中の6割以上で、ペン先の中心が線のインクの上を通ったか
-        // (図形の中を塗るときに縁の近くを通るくらいでは数えない)
-        let on = 0, all = 0;
-        for (let i = 0; i < Q.length; i += 3) { all++; if (strokeHit(st, Q[i], Q[i + 1], 0)) on++; }
-        if (all >= 3 && on >= all * 0.6) { crossed.add(j); return; }
       }
+      // 沿ってこすった: 往復の真ん中の6割以上が線の上
+      let on = 0, all = 0;
+      for (const Q of parts) for (let i = 0; i < Q.length; i += 3) { all++; if (strokeHit(st, Q[i], Q[i + 1], rOn)) on++; }
+      if (all >= 3 && on >= all * 0.6) along.push(j);
     });
+    // 沿ってこするのは、往復の半分以上がその線の上を通ったときだけ数える
+    // (太い枠の中を塗るとき、最初と最後の往復だけが枠の辺に沿うのでは消さない)
+    if (along.length >= Math.max(2, runs.length / 2)) for (const j of along) crossed.add(j);
   }
   // 2本以上の往復で交わった・重なったときだけ消す
   return cut.size && crossed.size >= 2 ? cut : null;
