@@ -242,3 +242,59 @@ test('取り込み: 用紙の PDF が見つからないページの数は、ペ�
   assert.equal(r.pages, 2);
   assert.equal(r.lostPages, 2);
 });
+
+// ---------- 用紙の PDF に焼き付いた手書き(js/pdfink.js) ----------
+test('取り込み: 用紙の PDF に焼き付いた手書きを線にして、背景の PDF からは取り除く', async () => {
+  const { gnPdf, INK } = await import('./pdfink-fixtures.mjs');
+  const pdf = await gnPdf(INK);
+  const { r, page } = await importZip([['index.events.pb', events()], ['attachments/' + ATT, pdf]]);
+  assert.equal(r.strokes, 3);
+  assert.equal(page.bg.type, 'pdf');
+  const { allOps } = await fakeDb();
+  const ss = (await allOps()).filter((o) => o.n === r.noteId && o.t === 'stroke.add').map((o) => o.p.s);
+  assert.deepEqual(ss.map((s) => s.tool), ['pen', 'pen', 'marker']);
+  const k = 600 / 455.04; // ページの幅(用紙 600)÷ PDF の幅
+  assert.ok(Math.abs(ss[0].pts[0] - 100 * 72 / 132 * k) < 0.01);
+  assert.ok(Math.abs(ss[0].width - 1.818898 * 72 / 132 * k) < 0.01);
+  assert.equal(ss[2].color, '#00ffff');
+});
+
+test('PDF の手書きと同じ線が notes/ にもあれば、二重に足さない', () => {
+  const { addPdfInk } = _test;
+  const ops = [];
+  const ink = { w: 100, lines: [
+    { line: [[10, 10], [20, 20]], color: '#000000', width: 1, marker: false },
+    { line: [[50, 50], [60, 60]], color: '#000000', width: 1, marker: false },
+  ] };
+  const note = { color: '#000000', pts: [10.5, 10.5, 0.5, 19.5, 20.5, 0.5] };
+  assert.equal(addPdfInk(ops, 'n', 'p', ink, 100, [note]), 1);
+  assert.equal(ops[0].p.s.pts[0], 50);
+});
+
+test('PDF の手書きを、画像などより下(z = -1)に置ける', () => {
+  const ops = [];
+  _test.addPdfInk(ops, 'n', 'p', { w: 100, lines: [{ line: [[1, 1], [5, 5]], color: '#000000', width: 1, marker: true }] }, 200, [], -1);
+  assert.equal(ops[0].p.s.z, -1);
+  assert.equal(ops[0].p.s.tool, 'marker');
+  assert.equal(ops[0].p.s.pts[0], 2); // ページの幅 200 ÷ PDF の幅 100
+});
+
+test('取り込み: 手書きらしい PDF が壊れていても、元の PDF を背景にして取り込む', async () => {
+  const bad = enc.encode('%PDF-1.3\n1 0 obj << /Length 60 >> stream\nq 0.5454546 0 0 -0.5454546 0 100 cm 1 1 m 2 2 l S Q\nendstream endobj\n%%EOF\n');
+  const { page, r } = await importZip([['index.events.pb', events()], ['attachments/' + ATT, bad]]);
+  assert.equal(page.bg.type, 'pdf');
+  assert.equal(r.strokes, 0);
+});
+
+test('取り込み: テープ(フィールド20 に {1:{}})はマスキングテープにする。フィールド9 が空で入っていてもよい', async () => {
+  const blob = new Uint8Array(Buffer.from(REAL_PENCIL, 'base64'));
+  const red = msg([[1, ['f32', 1]], [2, ['f32', 0.37]], [3, ['f32', 0.4]], [4, ['f32', 1]]]);
+  const stroke = (id, extra) => msg([[7, msg([[1, id], [2, blob], [4, red], [9, ''], ...extra])]]);
+  const notes = recs(stroke('t1', [[20, msg([[1, '']])]]), stroke('p1', [[20, '']]));
+  // 図形の線(フィールド9 に中身がある)は、フィールド20 があってもテープにしない
+  const shape = msg([[7, msg([[1, 's1'], [4, red], [9, msg([[3, msg([[1, msg([[1, ['f32', 50]], [2, ['f32', 50]]])], [2, msg([[1, ['f32', 20]], [2, ['f32', 10]]])]])], [15, ['f32', 2]]])], [20, msg([[1, '']])]])]]);
+  const { r } = await importZip([['index.events.pb', events()], ['notes/11111111-1111-1111-1111-111111111112', cat(notes, recs(shape))]]);
+  const { allOps } = await fakeDb();
+  const tools = (await allOps()).filter((o) => o.n === r.noteId && o.t === 'stroke.add').map((o) => o.p.s.tool);
+  assert.deepEqual(tools, ['tape', 'pen', 'pen']);
+});

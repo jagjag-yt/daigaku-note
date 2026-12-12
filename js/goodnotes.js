@@ -13,7 +13,8 @@
 import * as db from './db.js';
 import { newId } from './model.js';
 import { cleanOps } from './validate.js';
-import { sha256 } from './pdf.js';
+import { sha256, pdfLib } from './pdf.js';
+import { extractInk } from './pdfink.js';
 import { cornerPts } from './items.js';
 
 // ---------- ZIP ----------
@@ -336,7 +337,7 @@ function strokeLine(raw) {
 // 太さが変わる線は、太さの比を筆圧として持たせる(model.js の widthAt: 太さ = width × (0.3 + 筆圧))
 function fillStroke(s, got, ox = 0, oy = 0) {
   const r2 = (x) => Math.round(x * 100) / 100;
-  const marker = s.tool === 'marker';
+  const marker = s.tool === 'marker' || s.tool === 'tape'; // 太さが一定の道具
   let maxW = got.width || 0, minW = Infinity;
   for (const q of got.line) if (q[2] > 0) { maxW = Math.max(maxW, q[2]); minW = Math.min(minW, q[2]); }
   if (minW === Infinity) minW = maxW;
@@ -351,6 +352,50 @@ function fillStroke(s, got, ox = 0, oy = 0) {
     s.pts.push(r2(x + ox), r2(y + oy), r2(p));
   }
   return s;
+}
+
+// 用紙の PDF から抜き出した手書き(js/pdfink.js)を、ページの線として ops に足す。足した本数を返す。
+// pageW = かきためノートのページの幅(PDF は幅を合わせて描くので、同じ倍率を縦にも掛ける)。
+// notes/ の線と始点・終点・色が同じものは、同じ線が二重に入っているので足さない
+// z = 重ね順(画像などより下に置くとき -1)
+function addPdfInk(ops, noteId, pageId, ink, pageW, noteStrokes, z) {
+  if (!ink || !ink.lines.length || !(ink.w > 0)) return 0;
+  const k = pageW / ink.w;
+  const near = (a, b) => Math.abs(a[0] - b[0]) < 2 && Math.abs(a[1] - b[1]) < 2;
+  const lenOf = (P, step) => { let l = 0; for (let i = step; i < P.length; i += step) l += Math.hypot(P[i] - P[i - step], P[i + 1] - P[i - step + 1]); return l; };
+  // notes/ の線を始点の位置で分けておく(1ページに数千本あっても速く探せるように)
+  const grid = new Map();
+  const cell = (x, y) => `${Math.floor(x / 4)},${Math.floor(y / 4)}`;
+  for (const s of noteStrokes) {
+    const e = { color: s.color, a: [s.pts[0], s.pts[1]], b: [s.pts[s.pts.length - 3], s.pts[s.pts.length - 2]], len: lenOf(s.pts, 3) };
+    const key = cell(e.a[0], e.a[1]);
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(e);
+  }
+  // 色・始点・終点・長さがほぼ同じなら、同じ線が二重に入っている
+  const dup = (color, a, b, len) => {
+    const cx = Math.floor(a[0] / 4), cy = Math.floor(a[1] / 4);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const e of grid.get(`${cx + dx},${cy + dy}`) || []) {
+        if (e.color === color && near(e.a, a) && near(e.b, b) && Math.abs(e.len - len) <= Math.max(2, len * 0.2)) return true;
+      }
+    }
+    return false;
+  };
+  let n = 0;
+  for (const it of ink.lines) {
+    const w = it.width * k;
+    const line = it.line.map(([x, y]) => [x * k, y * k, w]);
+    const a = line[0], b = line[line.length - 1];
+    if (grid.size && dup(it.color, a, b, lenOf(line.flat(), 3))) continue;
+    const s = { id: newId(), pageId, tool: it.marker ? 'marker' : 'pen', color: it.color, width: w, pr: false, pts: [], src: 'goodnotes' };
+    if (z !== undefined) s.z = z;
+    fillStroke(s, { line, width: w });
+    if (!s.pts.length) continue;
+    ops.push({ n: noteId, t: 'stroke.add', p: { s } });
+    n++;
+  }
+  return n;
 }
 
 // 白紙の PDF か: 描く命令が「白で塗る」だけ(GoodNotes の白紙は、白い四角を塗るか、何も描かない)。
@@ -612,15 +657,21 @@ export async function importGoodnotes(file, recorder) {
 
   // 2) 用紙の PDF(白紙のテンプレート以外)を保存する
   const pdfHash = new Map();
+  const pdfInk = new Map(); // 添付ID → ページごとの、PDF から抜き出した手書き
   const lostPapers = new Set(); // 添付IDはあるのに、ファイルが ZIP の中に見つからない用紙
   for (const paper of papers.values()) {
     if (pdfHash.has(paper.att)) continue;
-    const data = await attachment(paper.att);
+    let data = await attachment(paper.att);
     if (!data) { if (paper.att) lostPapers.add(paper.att); pdfHash.set(paper.att, null); continue; }
     if (data.length < 4 || String.fromCharCode(...data.subarray(0, 4)) !== '%PDF') { pdfHash.set(paper.att, null); continue; }
     // GoodNotes の白紙は描く命令のない小さな PDF なので、無地のページとして扱う。
     // (名前の「White」は紙の色なので、罫線のある用紙にも付いている。中身で見分ける)
     if (data.length < 4096 && (await isBlankPdf(data))) { pdfHash.set(paper.att, null); continue; }
+    // 用紙の PDF に焼き付いた手書き(PDF にしてから読み込み直したノート)を抜き出し、線として足す(js/pdfink.js)。
+    // 抜き出せなければ、元の PDF をそのまま背景にする
+    let ink = null;
+    try { ink = await extractInk(await pdfLib(), data); } catch (e) { console.warn('用紙の PDF から手書きを抜き出せませんでした', e); ink = null; }
+    if (ink) { data = ink.data; pdfInk.set(paper.att, ink.pages); }
     const hash = await sha256(data);
     if (!(await db.hasFile(hash))) await db.putFile({ hash, name: title + '.pdf', type: 'application/pdf', data: new Blob([data], { type: 'application/pdf' }) });
     pdfHash.set(paper.att, hash);
@@ -661,7 +712,8 @@ export async function importGoodnotes(file, recorder) {
 
     const notesName = 'notes/' + uuidPlusOne(gid);
     const data = (await zip.get(notesName)) || (await zip.get('notes/' + gid));
-    if (!data) continue;
+    const inkPage = pdfInk.get(paper.att)?.[(paper.page || 1) - 1];
+    if (!data) { strokes += addPdfInk(ops, noteId, pageId, inkPage, paper.w, []); continue; }
     // 消された線: 見出しレコードのフィールド3が1で、時計がいちばん新しいもの
     const head = new Map(); // 線ID → { c, del }
     const bodies = [];
@@ -708,6 +760,7 @@ export async function importGoodnotes(file, recorder) {
         texts++;
       }
     }
+    const noteStrokes = []; // notes/ の線(PDF から抜き出した手書きより上に重ねる)
     for (const b of bodies) {
       let m;
       try { m = pb(b); } catch { continue; }
@@ -716,7 +769,9 @@ export async function importGoodnotes(file, recorder) {
       const col = one(m, 4) ? pb(one(m, 4)) : null;
       const [r, g, bb, a] = col ? [one(col, 1) ?? 0, one(col, 2) ?? 0, one(col, 3) ?? 0, one(col, 4) ?? 1] : [0, 0, 0, 1];
       const marker = a < 0.9;
-      const s = { id: newId(), pageId, tool: marker ? 'marker' : 'pen', color: toHex(r, g, bb), width: marker ? 12 : 1.6, pr: false, pts: [], src: 'goodnotes' };
+      // テープ(暗記用に答えを隠す帯): フィールド20 に {1:{}} が入る。ふつうのペンは空(実物で確かめた)
+      const tape = !marker && !sub(m, 9)?.size && !!sub(m, 20)?.has(1); // 図形の線は除く(フィールド9 はふつうの線にも空で入る)
+      const s = { id: newId(), pageId, tool: tape ? 'tape' : marker ? 'marker' : 'pen', color: toHex(r, g, bb), width: marker ? 12 : 1.6, pr: false, pts: [], src: 'goodnotes' };
       const blob = one(m, 2);
       let raw = null;
       if (blob instanceof Uint8Array && blob.length >= 4 && blob[0] === 0x62) { // 'bv41'
@@ -739,9 +794,13 @@ export async function importGoodnotes(file, recorder) {
         for (let k = 0; k < pts.length; k += 2) s.pts.push(r2(pts[k] + ox), r2(pts[k + 1] + oy), 0.5);
       }
       if (!s.pts.length) continue;
-      ops.push(later(noteId, 'stroke.add', { s }));
-      strokes++;
+      noteStrokes.push(s);
     }
+    // PDF の手書きは用紙の一部だったので、画像・テキストボックスがあるページでは、それらより下(z = -1)に置く
+    const under = [...items.values()].some((it) => !head.get(it.id)?.del);
+    strokes += addPdfInk(ops, noteId, pageId, inkPage, paper.w, noteStrokes, under ? -1 : undefined);
+    for (const s of noteStrokes) ops.push(later(noteId, 'stroke.add', { s }));
+    strokes += noteStrokes.length;
   }
   const made = ops.map((o) => recorder.make(o.n, o.t, o.p));
   await db.putOps(cleanOps(made), recorder.clock); // 自分で作った op だが、念のため同じ確かめを通す(js/validate.js)
@@ -749,4 +808,4 @@ export async function importGoodnotes(file, recorder) {
 }
 
 // テスト用
-export const _test = { parseTpl, strokeLine, fillStroke, bv41 };
+export const _test = { parseTpl, strokeLine, fillStroke, bv41, addPdfInk };
