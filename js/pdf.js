@@ -17,16 +17,16 @@ function pdfjs() {
 }
 
 let pdfLibP = null;
-function pdfLib() {
+export function pdfLib() {
   if (!pdfLibP) {
     pdfLibP = new Promise((resolve, reject) => {
-      if (window.PDFLib) return resolve(window.PDFLib);
+      if (globalThis.PDFLib) return resolve(globalThis.PDFLib);
       const s = document.createElement('script');
       s.src = new URL('../vendor/pdf-lib.min.js', import.meta.url).href;
       s.onload = () => resolve(window.PDFLib);
       s.onerror = reject;
       document.head.appendChild(s);
-    });
+    }).catch((e) => { pdfLibP = null; throw e; }); // 読み込めなかったときは、次に呼んだときにやり直す
   }
   return pdfLibP;
 }

@@ -1,10 +1,10 @@
 // オフラインでも起動できるように、アプリ本体を端末にキャッシュする。
 // 中身を変えたら VERSION を上げる(js/app.js の ?debug 表示の版も合わせる)。
-const VERSION = 'daigaku-note-v66';
+const VERSION = 'daigaku-note-v67';
 const ASSETS = [
   './', 'index.html', 'style.css', 'manifest.webmanifest', 'terms.html', 'privacy.html', 'legal.css',
   'js/app.js', 'js/theme-boot.js', 'js/db.js', 'js/model.js', 'js/pdf.js', 'js/sync.js', 'js/validate.js',
-  'js/ink.js', 'js/ui.js', 'js/templates.js', 'js/search.js', 'js/webdav.js', 'js/goodnotes.js', 'js/items.js', 'js/native.js', 'js/account.js', 'js/account-ui.js', 'js/ads.js', 'js/transform.js', 'js/erase.js', 'js/shapes.js', 'js/scribble.js',
+  'js/ink.js', 'js/ui.js', 'js/templates.js', 'js/search.js', 'js/webdav.js', 'js/goodnotes.js', 'js/pdfink.js', 'js/items.js', 'js/native.js', 'js/account.js', 'js/account-ui.js', 'js/ads.js', 'js/transform.js', 'js/erase.js', 'js/shapes.js', 'js/scribble.js',
   'vendor/pdf.min.mjs', 'vendor/pdf.worker.min.mjs', 'vendor/pdf-lib.min.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
