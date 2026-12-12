@@ -285,3 +285,14 @@ test('取り込み: 手書きらしい PDF が壊れていても、元の PDF �
   assert.equal(page.bg.type, 'pdf');
   assert.equal(r.strokes, 0);
 });
+
+test('取り込み: テープ(フィールド20 に {1:{}})はマスキングテープにする。フィールド9 が空で入っていてもよい', async () => {
+  const blob = new Uint8Array(Buffer.from(REAL_PENCIL, 'base64'));
+  const red = msg([[1, ['f32', 1]], [2, ['f32', 0.37]], [3, ['f32', 0.4]], [4, ['f32', 1]]]);
+  const stroke = (id, extra) => msg([[7, msg([[1, id], [2, blob], [4, red], [9, ''], ...extra])]]);
+  const notes = recs(stroke('t1', [[20, msg([[1, '']])]]), stroke('p1', [[20, '']]));
+  const { r } = await importZip([['index.events.pb', events()], ['notes/11111111-1111-1111-1111-111111111112', notes]]);
+  const { allOps } = await fakeDb();
+  const tools = (await allOps()).filter((o) => o.n === r.noteId && o.t === 'stroke.add').map((o) => o.p.s.tool);
+  assert.deepEqual(tools, ['tape', 'pen']);
+});

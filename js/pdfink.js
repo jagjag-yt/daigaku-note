@@ -314,6 +314,7 @@ export function scanContent(bytes, res, env) {
           addPt(n[0], n[1]); addPt(n[0] + n[2], n[1]); addPt(n[0], n[1] + n[3]); addPt(n[0] + n[2], n[1] + n[3]);
           path.onlyRect = was && Math.abs(g.ctm[1]) < EPS && Math.abs(g.ctm[2]) < EPS;
           path.rects++;
+          path.segs += 4;
         }
         break;
       }
@@ -435,12 +436,13 @@ export async function mayHaveInk(data) {
     if (/\/Subtype\s*\/Image/.test(dict)) continue;
     // 中身の長さ: 辞書に数で書いてあればそれを使う。なければ endstream の前の改行を除く
     // (圧縮したデータの最後のバイトがたまたま改行のこともあるので、展開に失敗したら改行を1つずつ戻して試す)
-    const len = /\/Length\s+(\d+)(?!\s+\d+\s+R)/.exec(dict);
+    const len = /\/Length\s+(\d+)(?!\d)(?!\s+\d+\s+R)/.exec(dict);
     let stop = end;
     const exact = len && start + +len[1] <= end ? start + +len[1] : -1;
     if (exact < 0) while (stop > start && (data[stop - 1] === 0x0a || data[stop - 1] === 0x0d)) stop--;
     let body = data.subarray(start, exact >= 0 ? exact : stop);
     const filter = /\/Filter\s*(\/[A-Za-z0-9]+|\[[^\]]*\])/.exec(dict);
+    if (!filter && /\/Filter/.test(dict)) return true; // /Filter が参照などで読めない: 念のため pdf-lib で見る
     if (filter) {
       if (filter[1] !== '/FlateDecode' && !/^\[\s*\/FlateDecode\s*\]$/.test(filter[1])) return true; // 読めない圧縮は、念のため pdf-lib で見る
       let ok = false;

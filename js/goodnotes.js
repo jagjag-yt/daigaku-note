@@ -770,7 +770,7 @@ export async function importGoodnotes(file, recorder) {
       const [r, g, bb, a] = col ? [one(col, 1) ?? 0, one(col, 2) ?? 0, one(col, 3) ?? 0, one(col, 4) ?? 1] : [0, 0, 0, 1];
       const marker = a < 0.9;
       // テープ(暗記用に答えを隠す帯): フィールド20 に {1:{}} が入る。ふつうのペンは空(実物で確かめた)
-      const tape = !marker && !sub(m, 9) && !!sub(m, 20)?.has(1); // 図形の線は除く
+      const tape = !marker && !sub(m, 9)?.size && !!sub(m, 20)?.has(1); // 図形の線は除く(フィールド9 はふつうの線にも空で入る)
       const s = { id: newId(), pageId, tool: tape ? 'tape' : marker ? 'marker' : 'pen', color: toHex(r, g, bb), width: marker ? 12 : 1.6, pr: false, pts: [], src: 'goodnotes' };
       const blob = one(m, 2);
       let raw = null;

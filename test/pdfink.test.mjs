@@ -203,3 +203,11 @@ test('手書きの行列の中でも、塗りつぶした四角(答えを隠す�
   const hide = `0 0 0 RG ${ink1()} 1 0 0 rg q ${S} 587.52 cm 80 80 m 200 80 l 200 160 l 80 160 l h f Q`;
   assert.equal(await extractInk(L, await gnPdf(hide)), null);
 });
+
+test('下見: 長さが参照(/Length 15 0 R)でも読み違えない', async () => {
+  const zlib = await import('node:zlib');
+  const body = zlib.deflateSync(Buffer.from('0 0 m 10 10 l S'));
+  const head = Buffer.from('%PDF-1.4\n4 0 obj\n<< /Filter /FlateDecode /Length 15 0 R >>\nstream\n');
+  const pdf = new Uint8Array(Buffer.concat([head, body, Buffer.from('\nendstream\nendobj\n15 0 obj ' + body.length + ' endobj\n%%EOF\n')]));
+  assert.equal(await mayHaveInk(pdf), false);
+});
