@@ -291,8 +291,10 @@ test('取り込み: テープ(フィールド20 に {1:{}})はマスキングテ
   const red = msg([[1, ['f32', 1]], [2, ['f32', 0.37]], [3, ['f32', 0.4]], [4, ['f32', 1]]]);
   const stroke = (id, extra) => msg([[7, msg([[1, id], [2, blob], [4, red], [9, ''], ...extra])]]);
   const notes = recs(stroke('t1', [[20, msg([[1, '']])]]), stroke('p1', [[20, '']]));
-  const { r } = await importZip([['index.events.pb', events()], ['notes/11111111-1111-1111-1111-111111111112', notes]]);
+  // 図形の線(フィールド9 に中身がある)は、フィールド20 があってもテープにしない
+  const shape = msg([[7, msg([[1, 's1'], [4, red], [9, msg([[3, msg([[1, msg([[1, ['f32', 50]], [2, ['f32', 50]]])], [2, msg([[1, ['f32', 20]], [2, ['f32', 10]]])]])], [15, ['f32', 2]]])], [20, msg([[1, '']])]])]]);
+  const { r } = await importZip([['index.events.pb', events()], ['notes/11111111-1111-1111-1111-111111111112', cat(notes, recs(shape))]]);
   const { allOps } = await fakeDb();
   const tools = (await allOps()).filter((o) => o.n === r.noteId && o.t === 'stroke.add').map((o) => o.p.s.tool);
-  assert.deepEqual(tools, ['tape', 'pen']);
+  assert.deepEqual(tools, ['tape', 'pen', 'pen']);
 });

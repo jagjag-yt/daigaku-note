@@ -211,3 +211,15 @@ test('下見: 長さが参照(/Length 15 0 R)でも読み違えない', async ()
   const pdf = new Uint8Array(Buffer.concat([head, body, Buffer.from('\nendstream\nendobj\n15 0 obj ' + body.length + ' endobj\n%%EOF\n')]));
   assert.equal(await mayHaveInk(pdf), false);
 });
+
+test('手書きの行列の中の、四角をいくつも並べた塗りも覆うものとみなす', async () => {
+  const rects = [0, 1, 2, 3].map((k) => `${80 + k * 130} 80 110 110 re`).join(' ');
+  assert.equal(await extractInk(L, await gnPdf(`0 0 0 RG ${ink1()} 1 0 0 rg q ${S} 587.52 cm ${rects} f Q`)), null);
+});
+
+test('下見: /Filter が参照で読めないときは、念のため「あり」と答える', async () => {
+  const zlib = await import('node:zlib');
+  const body = zlib.deflateSync(Buffer.from('0 0 m 10 10 l S'));
+  const pdf = new Uint8Array(Buffer.concat([Buffer.from('%PDF-1.4\n4 0 obj\n<< /Filter 7 0 R /Length ' + body.length + ' >>\nstream\n'), body, Buffer.from('\nendstream\nendobj\n%%EOF\n')]));
+  assert.equal(await mayHaveInk(pdf), true);
+});

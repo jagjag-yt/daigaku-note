@@ -325,7 +325,7 @@ export function scanContent(bytes, res, env) {
           // 手書きの行列の中でも、四角や少ない辺の多角形で縦横とも 30pt 以上のもの(塗りつぶした図形・答えを隠す帯)は覆うものとみなす
           if (path && opaque()) {
             const w = path.x1 - path.x0, h = path.y1 - path.y0;
-            const shape = !path.curves && path.segs <= 12 && Math.min(w, h) >= 30;
+            const shape = !path.curves && (path.onlyRect || path.segs <= 12) && Math.min(w, h) >= 30; // 四角だけなら数は問わない
             if (g.gn ? shape : Math.max(w, h) >= 30) cover([path.x0, path.y0, path.x1, path.y1]);
           }
         } else if (op === 'Do' || op === 'EI') {
