@@ -33,31 +33,52 @@ function axis(P) {
 }
 
 // 主軸の上の位置の並びから、折り返した所の位置を取り出す(hys より小さい戻りは揺れとして数えない)
+// 返す並びの idx に、それぞれの位置の点の番号(0 から、点ごと)を入れる
 export function turnPoints(s, hys) {
-  const ext = [s[0]];
-  let dir = 0, e = s[0];
+  const ext = [s[0]], idx = [0];
+  let dir = 0, e = s[0], ei = 0;
   for (let i = 1; i < s.length; i++) {
     const v = s[i];
     if (dir === 0) {
-      if (v - s[0] >= hys) { dir = 1; e = v; } else if (s[0] - v >= hys) { dir = -1; e = v; }
+      if (v - s[0] >= hys) { dir = 1; e = v; ei = i; } else if (s[0] - v >= hys) { dir = -1; e = v; ei = i; }
     } else if (dir === 1) {
-      if (v > e) e = v; else if (e - v >= hys) { ext.push(e); dir = -1; e = v; }
-    } else if (v < e) e = v;
-    else if (v - e >= hys) { ext.push(e); dir = 1; e = v; }
+      if (v > e) { e = v; ei = i; } else if (e - v >= hys) { ext.push(e); idx.push(ei); dir = -1; e = v; ei = i; }
+    } else if (v < e) { e = v; ei = i; }
+    else if (v - e >= hys) { ext.push(e); idx.push(ei); dir = 1; e = v; ei = i; }
   }
-  ext.push(dir === 0 ? s[s.length - 1] : e);
+  if (dir === 0) { ext.push(s[s.length - 1]); idx.push(s.length - 1); } else { ext.push(e); idx.push(ei); }
+  ext.idx = idx;
   return ext;
 }
 
 // ごしごしか。pts はページ上の座標、k は画面上の px ÷ ページの単位(拡大率)、ms は書くのにかかった時間。
 // 往復の向きは、主軸(その場でごしごし)と、主軸と直角の向き(字の上を横へ進みながら縦にごしごし)の両方で調べる
 export function isScribble(pts, k, ms) {
+  return !!scribbleInfo(pts, k, ms);
+}
+
+// ごしごしなら、それぞれの往復の「真ん中あたり」(折り返しの近くを除いた所)の点の番号の並び [[i, i+1, …], …] を返す。
+// ごしごしでなければ null。消すのは、往復の真ん中でペンの線を横切ったときだけにする(app.js)。
+// 図形の中を塗りつぶす・網かけするときは、折り返しの所で外の線に触れるだけなので、それでは消さない
+export function scribbleInfo(pts, k, ms) {
   const n = pts.length / 3;
-  if (n < 12 || !(k > 0)) return false;
+  if (n < 12 || !(k > 0)) return null;
   const { ux, uy, mx, my } = axis(pts);
   let len = 0;
   for (let i = 3; i < pts.length; i += 3) len += Math.hypot(pts[i] - pts[i - 3], pts[i + 1] - pts[i - 2]);
   return alongAxis(pts, ux, uy, mx, my, k, ms, len) || alongAxis(pts, -uy, ux, mx, my, k, ms, len);
+}
+
+// 往復ごとに、折り返しの近く(往復の幅の両端 15%)を除いた点の番号
+function middles(s, ext) {
+  const out = [], idx = ext.idx;
+  for (let j = 1; j < ext.length; j++) {
+    const lo = Math.min(ext[j - 1], ext[j]), hi = Math.max(ext[j - 1], ext[j]), m = (hi - lo) * 0.15;
+    const run = [];
+    for (let i = idx[j - 1]; i <= idx[j]; i++) if (s[i] > lo + m && s[i] < hi - m) run.push(i);
+    out.push(run);
+  }
+  return out;
 }
 
 function alongAxis(pts, ux, uy, mx, my, k, ms, len) {
@@ -74,28 +95,28 @@ function alongAxis(pts, ux, uy, mx, my, k, ms, len) {
   const amp = SCRIBBLE.amp / k;
   const ext = turnPoints(s, amp * 0.6);
   const turns = ext.length - 2;
-  if (turns < SCRIBBLE.turns) return false;
+  if (turns < SCRIBBLE.turns) return null;
   // 往復の幅(端の2本は途中から始まる・途中で終わることが多いので、内側だけで見る)
   const sweeps = [];
   for (let i = 1; i < ext.length; i++) sweeps.push(Math.abs(ext[i] - ext[i - 1]));
   const inner = sweeps.slice(1, -1);
   const sorted = [...inner].sort((a, b) => a - b);
   const med = sorted[Math.floor(sorted.length / 2)];
-  if (med < amp) return false;
+  if (med < amp) return null;
   // 幅がそろっている(中央値の半分に満たない往復は 1/4 まで)
-  if (inner.filter((w) => w < med * 0.5).length > inner.length / 4) return false;
+  if (inner.filter((w) => w < med * 0.5).length > inner.length / 4) return null;
   // 同じ場所に重なっている、または横へ進むとしても1往復ごとに少しずつ(波線〜〜〜のように大きく進むものは当たらない)
   const spread = t1 - t0;
-  if (spread > med * 2.5 && spread / sweeps.length > med * 0.45) return false;
+  if (spread > med * 2.5 && spread / sweeps.length > med * 0.45) return null;
   // 往復の長さに対して、線の長さが長すぎない(くるくる回る線でなく、行ったり来たり)
   const along = sweeps.reduce((a, b) => a + b, 0);
-  if (len > Math.hypot(along, spread) * 1.6) return false;
+  if (len > Math.hypot(along, spread) * 1.6) return null;
   // ゆっくり丁寧に書いた往復(網かけなど)は消さない
-  if (Number.isFinite(ms) && ms > SCRIBBLE.ms * sweeps.length) return false;
+  if (Number.isFinite(ms) && ms > SCRIBBLE.ms * sweeps.length) return null;
   // 同じ向きにくるくる回る線(字を何重にも丸で囲む・「ℓℓℓ」)は、ごしごしではない。
   // ごしごしは折り返すたびに左回り・右回りが入れ替わるので、回った角度を足し合わせると 0 に近い
-  if (winding(pts, amp * 0.15) >= Math.max(1.5, sweeps.length * 0.12)) return false;
-  return true;
+  if (winding(pts, amp * 0.15) >= Math.max(1.5, sweeps.length * 0.12)) return null;
+  return middles(s, ext);
 }
 
 // 線が同じ向きに何周回ったか(左回り・右回りを打ち消し合ったあとの周の数)。点は step ごとに取り直して手の揺れを除く。
@@ -178,4 +199,21 @@ export function scribbleCut(P, H, m) {
   const left = out.reduce((a, q) => a + pathLen(q), 0);
   if (total <= 0 || left < total * SCRIBBLE.keep) return [];
   return out;
+}
+
+// 点の並び Q の線と、点の並び B(ずれ ox, oy を足す)の線が交わるか(かすめただけ・沿っているだけでは交わらない)
+export function crosses(Q, B, ox, oy) {
+  let qx0 = Infinity, qy0 = Infinity, qx1 = -Infinity, qy1 = -Infinity;
+  for (let i = 0; i < Q.length; i += 3) { qx0 = Math.min(qx0, Q[i]); qx1 = Math.max(qx1, Q[i]); qy0 = Math.min(qy0, Q[i + 1]); qy1 = Math.max(qy1, Q[i + 1]); }
+  for (let j = 3; j < B.length; j += 3) {
+    const bx0 = B[j - 3] + ox, by0 = B[j - 2] + oy, bx1 = B[j] + ox, by1 = B[j + 1] + oy;
+    if (Math.max(bx0, bx1) < qx0 || Math.min(bx0, bx1) > qx1 || Math.max(by0, by1) < qy0 || Math.min(by0, by1) > qy1) continue;
+    for (let i = 3; i < Q.length; i += 3) if (segX(Q[i - 3], Q[i - 2], Q[i], Q[i + 1], bx0, by0, bx1, by1)) return true;
+  }
+  return false;
+}
+function segX(ax, ay, bx, by, cx, cy, dx, dy) {
+  const d1 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx), d2 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx);
+  const d3 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax), d4 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
 }

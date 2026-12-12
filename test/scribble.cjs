@@ -31,7 +31,8 @@ const { chromium } = require('playwright');
     res([...on].map((id) => s.get(id)).map((d) => ({ n: d.pts.length / 3, x0: Math.min(...d.pts.filter((_, i) => i % 3 === 0)) })));
   }; }; }));
   const line = (x0, x1, y) => { const p = []; for (let x = x0; x <= x1; x += 5) p.push([x, y]); return p; };
-  const scrub = (x0, w, y0, n) => { const p = []; for (let i = 0; i <= n; i++) { const xa = i % 2 ? x0 + w : x0; const xb = i % 2 ? x0 : x0 + w; for (let k = 0; k <= 6; k++) p.push([xa + ((xb - xa) * k) / 6, y0 + i * 2 + k * 0.3]); } return p; };
+  // ごしごし: 左右に往復しながら、行きは下へ・帰りは上へ斜めに(下の線を往復の真ん中で横切る)
+  const scrub = (x0, w, y0, n) => { const p = []; for (let i = 0; i <= n; i++) { const xa = i % 2 ? x0 + w : x0; const xb = i % 2 ? x0 : x0 + w; const ya = i % 2 ? y0 + 11 : y0, yb = i % 2 ? y0 : y0 + 11; for (let k = 0; k <= 6; k++) p.push([xa + ((xb - xa) * k) / 6, ya + ((yb - ya) * k) / 6 + i * 0.4]); } return p; };
   const res = {};
   // 1. 短い線(字の画くらい)を書いて、その上をごしごし: 線は消え、ごしごしも残らない
   await stroke(line(0, 40, 10)); await page.waitForTimeout(200);
@@ -61,6 +62,13 @@ const { chromium } = require('playwright');
   const n3 = (await alive()).length;
   await stroke(scrub(10, 50, 494, 8), 6); await page.waitForTimeout(400);
   res.onMarker = (await alive()).length - n3;
+  // 8. 丸の中を塗りつぶす(往復の端が丸の線に触れるだけ): 丸は消さない
+  const circ = []; for (let t = 0; t <= 2 * Math.PI + 0.01; t += 0.2) circ.push([300 + 14 * Math.cos(t), 500 + 14 * Math.sin(t)]);
+  await stroke(circ); await page.waitForTimeout(200);
+  const n5 = (await alive()).length;
+  const fill = []; for (let i = 0; i <= 8; i++) { const y = 489 + i * 2.7, h = Math.sqrt(Math.max(0, 14 * 14 - (y - 500) ** 2)); const xa = i % 2 ? 300 + h : 300 - h, xb = i % 2 ? 300 - h : 300 + h; for (let k = 0; k <= 6; k++) fill.push([xa + ((xb - xa) * k) / 6, y]); }
+  await stroke(fill, 6); await page.waitForTimeout(400);
+  res.fill = (await alive()).length - n5;
   // 7. 入力が取り消された(pointercancel)直後に「元に戻す」: その線が戻る(前の線ではなく)
   const n4 = (await alive()).length;
   await stroke(line(0, 60, 600), 8, 'pointercancel');
@@ -77,7 +85,7 @@ const { chromium } = require('playwright');
   await stroke(scrub(-5, 50, 394, 8), 6); await page.waitForTimeout(400);
   res.offAdded = (await alive()).length - n2;
   console.log(JSON.stringify(res), errs);
-  const ok = res.before === 2 && res.after === 1 && res.undone === 2 && res.kept[0] > 150 && /消しました/.test(res.toast || '') && res.emptyKept === 1 && res.slowAdded === 1 && res.setting === 'true' && res.settingOff === 'false' && res.offAdded === 1 && res.onMarker === 1 && res.cancelUndo === 0 && !errs.length;
+  const ok = res.before === 2 && res.after === 1 && res.undone === 2 && res.kept[0] > 150 && /消しました/.test(res.toast || '') && res.emptyKept === 1 && res.slowAdded === 1 && res.setting === 'true' && res.settingOff === 'false' && res.offAdded === 1 && res.onMarker === 1 && res.cancelUndo === 0 && res.fill === 1 && !errs.length;
   await b.close();
   if (!ok) { console.error('NG'); process.exit(1); }
   console.log('OK');

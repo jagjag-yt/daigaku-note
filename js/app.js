@@ -1960,7 +1960,7 @@ function openSettings() {
     '自動: ペンを使うまでは指で書き、ペンを使ったらペンだけで書く。指で書くときは、2本の指でスクロール・拡大する。投げ縄は、投げ縄の設定の「指でも囲む」がオンなら1本の指でも囲める' + (S.penSeen ? '。この端末ではペンを使ったので、自動では今はペンだけで書く' : ''));
   toggle('筆圧で太さを変える', 'ペンで書いたときだけ', () => S.pressure, (v) => { S.pressure = v; }, 'set-pressure');
   toggle('図形補正', '書き終えると、まっすぐな線や図形に直す。ペンを止めると、離す前に確かめられる', () => S.shapes, (v) => { S.shapes = v; refreshToolbar(); }, 'set-shapes');
-  toggle('こすって消す', 'ペンで書いた線の上を、素早く何度も往復すると消える。ゆっくり往復したときは消さない', () => S.scribble, (v) => { S.scribble = v; }, 'set-scribble');
+  toggle('こすって消す', 'ペンで、書いた線の上を素早く何度も往復すると消える。ゆっくり往復したときは消さない', () => S.scribble, (v) => { S.scribble = v; }, 'set-scribble');
   toggle('消したら前の道具に戻す', '消しゴムで1回消したら、その前に使っていた道具に戻る', () => S.eraser.back, (v) => { S.eraser.back = v; }, 'set-eraser-back');
   section('ツールバー');
   choice('置く場所', 'tbpos', [['top', '上'], ['bottom', '下']], S.tb.pos, (v) => { S.tb.pos = v; savePrefs(); applyToolbarLayout(); });
@@ -4151,9 +4151,10 @@ async function onUp(e) {
 // 確定を待っている線があれば確定する
 function flushPen() {
   if (!penPending) return;
-  const { a, timer } = penPending;
+  const { a, timer, t } = penPending;
   clearTimeout(timer);
   penPending = null;
+  a.tEnd = t; // 書き終えたのは入力が取り消されたとき(こすって消すの速さの判定に使う)
   finishStroke(a);
 }
 
@@ -4209,13 +4210,28 @@ function scribblePlan(a) {
   // 画面上の px ÷ ページの単位(拡大ウインドウで書いたときは、そこでの見え方の倍率)
   const pad = a.zw && S.zw && $('#zoom-win .zw-pad');
   const k = pad ? pad.clientWidth / S.zw.w : S.zoom;
-  if (!SC.isScribble(P, k, a.t0 ? performance.now() - a.t0 : NaN)) return null;
+  // 書いていた時間(入力が取り消されて、つなぐのを待っていた間は数えない)
+  const mids = SC.scribbleInfo(P, k, a.t0 ? (a.tEnd || performance.now()) - a.t0 : NaN);
+  if (!mids) return null;
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (let i = 0; i < P.length; i += 3) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); y0 = Math.min(y0, P[i + 1]); y1 = Math.max(y1, P[i + 1]); }
   const H = SC.hull(P), half = d.width / 2, step = Math.max(0.5, 2 / k);
-  const path = ER.densify(P, step); // 点の間も当たりを調べる(速く動かすと点がまばらになる)
+  // 往復ごとの真ん中あたりの線(点の間も当たりを調べる。速く動かすと点がまばらになる)
+  const runs = mids.map((run) => {
+    const q = [];
+    for (let j = 0; j < run.length; j++) {
+      // 続いている点だけをつなぐ
+      if (j && run[j] !== run[j - 1] + 1) q.push(null);
+      q.push(P[run[j] * 3], P[run[j] * 3 + 1], P[run[j] * 3 + 2]);
+    }
+    const parts = [];
+    let cur = [];
+    for (const v of q) { if (v === null) { parts.push(cur); cur = []; } else cur.push(v); }
+    parts.push(cur);
+    return parts.filter((x) => x.length).map((x) => ER.densify(x, step));
+  });
+  const crossed = new Set(); // ペンの線を真ん中で横切った往復の番号
   const cut = new Map();
-  let touched = false;
   for (const st of strokesOf(S.note, a.v.pg.id)) {
     if (isItem(st.data)) continue;
     const sd = styleOf(st), m = half + sd.width / 2, b = st.bbox;
@@ -4228,16 +4244,28 @@ function scribblePlan(a) {
     if (sd.tool === 'tape') return null;
     if (!erasable(sd)) continue;
     cut.set(st.id, { d: sd, pieces, cut: true });
-    // ごしごしの線が、本当にペンの線の上を通ったか(蛍光ペンの帯の上に字を書いただけのときは消さない)
-    if (!touched && sd.tool === 'pen') for (let i = 0; i < path.length && !touched; i += 3) touched = strokeHit(st, path[i], path[i + 1], half);
+    // ごしごしの線が、往復の真ん中でペンの線と交わったか(蛍光ペンの帯の上に字を書いただけ・図形の中を塗っただけのときは消さない)
+    if (sd.tool !== 'pen') continue;
+    const small = Math.max(b.x1 - b.x0, b.y1 - b.y0) <= sd.width * 2 + 1;
+    runs.forEach((parts, j) => {
+      if (crossed.has(j)) return;
+      for (const Q of parts) {
+        // 交わったか。点(「・」)のような小さな線は交わりにくいので、真ん中が上を通ったかで見る
+        if (small ? Q.some((_, i) => i % 3 === 0 && strokeHit(st, Q[i], Q[i + 1], half)) : SC.crosses(Q, sd.pts, st.off[0], st.off[1])) { crossed.add(j); return; }
+      }
+    });
   }
-  return cut.size && touched ? cut : null;
+  // 2本以上の往復で横切ったときだけ消す
+  return cut.size && crossed.size >= 2 ? cut : null;
 }
 // ごしごしで消すのを確定する(元に戻す記録は、待たずにその場で積む)
 async function eraseByScribble(a, cut) {
   const done = finishPartialErase({ v: a.v, cut });
   const entry = S.undo[S.undo.length - 1];
-  toast('こすった所の線を消しました', 4000, { label: '元に戻す', run: () => { if (S.undo[S.undo.length - 1] === entry) undo(); } });
+  toast('こすった所の線を消しました', 4000, { label: '元に戻す', run: () => {
+    if (S.undo[S.undo.length - 1] === entry) undo();
+    else toast('あとで別の操作をしたので、ここからは戻せません。ツールバーの「元に戻す」を使ってください', 4000);
+  } });
   await done;
 }
 

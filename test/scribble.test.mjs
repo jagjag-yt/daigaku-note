@@ -1,7 +1,7 @@
 // ペンでごしごし往復して消す(js/scribble.js)の判定と、消す範囲の計算
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { isScribble, hull, nearHull, scribbleCut, turnPoints, winding } from '../js/scribble.js';
+import { isScribble, scribbleInfo, hull, nearHull, scribbleCut, turnPoints, winding, crosses } from '../js/scribble.js';
 import { densify } from '../js/erase.js';
 
 // 折れ線の頂点を細かい点の並びにする(手の揺れを少し足す)
@@ -83,7 +83,9 @@ test('ゆっくり書いた往復(網かけ)はごしごしではない', () => 
 });
 
 test('折り返しの位置: 小さな戻りは数えない', () => {
-  assert.deepEqual(turnPoints([0, 5, 10, 9, 10, 20, 0, 20], 3), [0, 20, 0, 20]);
+  const e = turnPoints([0, 5, 10, 9, 10, 20, 0, 20], 3);
+  assert.deepEqual([...e], [0, 20, 0, 20]);
+  assert.deepEqual(e.idx, [0, 5, 6, 7]);
 });
 
 test('ごしごしの範囲に入った所を切る・半分以上消えたら丸ごと消す', () => {
@@ -99,4 +101,16 @@ test('ごしごしの範囲に入った所を切る・半分以上消えたら�
   const r = scribbleCut(densify([0, 107, 0.5, 300, 107, 0.5], 1), H, 1);
   assert.equal(r.length, 2);
   assert.ok(r[0][r[0].length - 3] < 100 && r[1][0] > 140);
+});
+
+test('往復の真ん中の点と、線の交わり', () => {
+  const P = inPlace(7, 40, 100, 100);
+  const mids = scribbleInfo(P, 1, 700);
+  assert.equal(mids.length, 7);
+  // 真ん中あたり(x 106〜134)の点だけ
+  for (const run of mids) for (const i of run) assert.ok(P[i * 3] > 105 && P[i * 3] < 135);
+  // 交わる・かすめるだけ
+  assert.equal(crosses([0, 0, 0.5, 10, 10, 0.5], [0, 10, 0.5, 10, 0, 0.5], 0, 0), true);
+  assert.equal(crosses([0, 0, 0.5, 10, 0, 0.5], [0, 1, 0.5, 10, 1, 0.5], 0, 0), false);
+  assert.equal(crosses([0, 0, 0.5, 10, 0, 0.5], [5, 5, 0.5, 5, 3, 0.5], 0, -4), true);
 });
