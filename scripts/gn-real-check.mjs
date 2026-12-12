@@ -22,7 +22,7 @@ for (const f of files) {
     const ops = (await fake.allOps()).filter((o) => o.n === r.noteId);
     const pages = ops.filter((o) => o.t === 'page.add').map((o) => o.p.page);
     const strokes = ops.filter((o) => o.t === 'stroke.add').map((o) => o.p.s);
-    console.log(JSON.stringify({ file: f, ms: Date.now() - t0, pages: r.pages, strokes: r.strokes, pen: strokes.filter((s) => s.tool === 'pen').length, marker: strokes.filter((s) => s.tool === 'marker').length, pts: strokes.reduce((a, s) => a + s.pts.length / 3, 0) }));
+    console.log(JSON.stringify({ file: f, ms: Date.now() - t0, pages: r.pages, strokes: r.strokes, pen: strokes.filter((s) => s.tool === 'pen').length, marker: strokes.filter((s) => s.tool === 'marker').length, tape: strokes.filter((s) => s.tool === 'tape').length, pts: strokes.reduce((a, s) => a + s.pts.length / 3, 0) }));
     if (out) {
       const base = path.join(out, f.replace(/\.goodnotes$/, ''));
       fs.mkdirSync(base, { recursive: true });

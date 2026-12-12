@@ -103,10 +103,10 @@ test('切り抜きの中・破線・柔らかいマスクの線は背景に残�
 });
 
 test('あとから不透明な塗りが重なる手書きは残す(重ならないもの・半透明の塗りはかまわない)', async () => {
-  const over = `0 0 0 RG ${ink1()} 1 1 1 rg 50 520 20 20 re f`; // (54.5, 587.52-54.5) の近く
+  const over = `0 0 0 RG ${ink1()} 1 1 1 rg 40 510 40 40 re f`; // (54.5, 587.52-54.5) の近く
   assert.equal(await extractInk(L, await gnPdf(over)), null);
   assert.ok(await extractInk(L, await gnPdf(`0 0 0 RG ${ink1()} 1 1 1 rg 300 10 20 20 re f`)));
-  assert.ok(await extractInk(L, await gnPdf(`0 0 0 RG ${ink1()} /Gs1 gs 1 1 1 rg 50 520 20 20 re f`.replace('/Gs1', '/Gs4'), { extra: { Gs4: { ca: 0.3 } } })));
+  assert.ok(await extractInk(L, await gnPdf(`0 0 0 RG ${ink1()} /Gs1 gs 1 1 1 rg 40 510 40 40 re f`.replace('/Gs1', '/Gs4'), { extra: { Gs4: { ca: 0.3 } } })));
 });
 
 test('CMYK・パターン・gs の LW', async () => {
@@ -159,4 +159,33 @@ test('埋め込み画像やコメントの中の「S Q」は手書きと間違�
 test('手書きのない PDF は pdf-lib で読まずに終える', async () => {
   assert.equal(await mayHaveInk(await gnPdf('0 0 m 10 10 l S')), false);
   assert.equal(await mayHaveInk(await gnPdf(ink1())), true);
+});
+
+test('手書きのあとの筆の線(手書きの行列の中の塗り)や小さな点は、手書きを覆うものとみなさない', async () => {
+  const brush = `0 0 0 RG ${ink1()} 0 0 0 rg q ${S} 587.52 cm 90 90 m 140 90 l 140 130 l 90 130 l f Q`;
+  assert.equal((await extractInk(L, await gnPdf(brush))).pages[0].lines.length, 1);
+  const dot = `0 0 0 RG ${ink1()} 0 0 0 rg 55 530 3 3 re f`;
+  assert.equal((await extractInk(L, await gnPdf(dot))).pages[0].lines.length, 1);
+});
+
+test('穴のある切り抜きは、ページ全体の切り抜きとみなさない', async () => {
+  assert.equal(await extractInk(L, await gnPdf(`q 0 0 455.04 587.52 re 50 520 40 40 re W* n 0 0 0 RG ${ink1()} Q`)), null);
+});
+
+test('見える範囲の外の線は取り出さない', async () => {
+  assert.equal(await extractInk(L, await gnPdf(`0 0 0 RG q ${S} 587.52 cm 2000 100 m 2010 100 l S Q`)), null);
+});
+
+test('フォーム(Do)は /BBox の範囲だけを覆うものとみなす', async () => {
+  const doc = await L.PDFDocument.create();
+  const page = doc.addPage([455.04, 587.52]);
+  const ctx = doc.context;
+  const form = (bbox) => ctx.register(ctx.flateStream(enc.encode('0 0 0 rg 0 0 10 10 re f'), { Type: 'XObject', Subtype: 'Form', BBox: bbox }));
+  page.node.set(L.PDFName.of('Resources'), ctx.obj({ XObject: { Far: form([0, 0, 10, 10]), Near: form([0, 0, 100, 100]) } }));
+  const run = async (name, at) => {
+    page.node.set(L.PDFName.of('Contents'), ctx.register(ctx.flateStream(enc.encode(`0 0 0 RG ${ink1()} q 1 0 0 1 ${at} cm /${name} Do Q`))));
+    return extractInk(L, await doc.save());
+  };
+  assert.ok(await run('Far', '300 10')); // 離れた所のフォーム
+  assert.equal(await run('Near', '0 480'), null); // 手書きに重なるフォーム
 });

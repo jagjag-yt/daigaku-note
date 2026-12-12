@@ -94,6 +94,9 @@ function cubic(out, p0, p1, p2, p3, unit) {
   }
 }
 
+// GoodNotes の手書きの行列 [72/132, 0, 0, -72/132, e, f] か(移動 e, f は、投げ縄で動かした線に入る)
+const gnMatrix = (m) => Math.abs(m[0] - SCALE) <= EPS && Math.abs(m[3] + SCALE) <= EPS && Math.abs(m[1]) <= EPS && Math.abs(m[2]) <= EPS;
+
 const PATH = new Set(['m', 'l', 'c', 'v', 'y', 'h']);
 const ARGS = { m: 2, l: 2, c: 6, v: 4, y: 4, h: 0 };
 
@@ -103,7 +106,7 @@ function inkBlock(T, i) {
   if (!t || t.k !== 'o' || t.v !== 'cm') return null;
   for (let k = 1; k <= 6; k++) if (T[i + k].k !== 'n') return null;
   const m = [1, 2, 3, 4, 5, 6].map((k) => T[i + k].v);
-  if (Math.abs(m[0] - SCALE) > EPS || Math.abs(m[3] + SCALE) > EPS || Math.abs(m[1]) > EPS || Math.abs(m[2]) > EPS) return null; // 移動(e, f)は、投げ縄で動かした線に入る
+  if (!gnMatrix(m)) return null;
   const segs = [];
   let j = i + 8, nums = [];
   for (; j < T.length; j++) {
@@ -227,7 +230,7 @@ function contentBytes(L, ctx, contents) {
 export function scanContent(bytes, res, env) {
   const T = tokenize(bytes);
   const found = []; // { lines, s, e, box: [x0, y0, x1, y1](PDF の座標), covered }
-  let g = { ctm: [1, 0, 0, 1, 0, 0], w: 1, cs: 'gray', sc: [0], CA: 1, ca: 1, BM: 'Normal', clip: false, dash: false, smask: false };
+  let g = { ctm: [1, 0, 0, 1, 0, 0], w: 1, cs: 'gray', sc: [0], CA: 1, ca: 1, BM: 'Normal', clip: false, dash: false, smask: false, gn: false };
   const stack = [];
   let ops = [];
   let path = null; // 今の道のりの範囲(PDF の座標)と、ページ全体を覆う四角だけか
@@ -236,7 +239,7 @@ export function scanContent(bytes, res, env) {
   const lastName = () => { for (let k = ops.length - 1; k >= 0; k--) if (ops[k].k === 'm') return ops[k].v; return undefined; };
   const addPt = (x, y) => {
     const [X, Y] = apply(g.ctm, x, y);
-    if (!path) path = { x0: X, y0: Y, x1: X, y1: Y, onlyRect: true };
+    if (!path) path = { x0: X, y0: Y, x1: X, y1: Y, onlyRect: true, rects: 0 };
     path.x0 = Math.min(path.x0, X); path.y0 = Math.min(path.y0, Y); path.x1 = Math.max(path.x1, X); path.y1 = Math.max(path.y1, Y);
   };
   // 不透明なものが範囲 b に描かれた: それより前の手書きで重なるものは残す
@@ -266,6 +269,8 @@ export function scanContent(bytes, res, env) {
               return env.toPage(x, y);
             }, env.unit);
             const h = width / 2;
+            // 見える範囲の外にある線は取り出さない(背景に残しても見えない)
+            if (box && (x1 + h < box[0] || x0 - h > box[2] || y1 + h < box[1] || y0 - h > box[3])) { i = blk.end - 1; break; }
             found.push({ lines: raw.map((line) => ({ line, color, width: width * env.k, marker })), s: t.s, e: T[blk.end - 1].e, box: [x0 - h, y0 - h, x1 + h, y1 + h], covered: false });
             i = blk.end - 1;
             break;
@@ -275,7 +280,14 @@ export function scanContent(bytes, res, env) {
         break;
       }
       case 'Q': if (stack.length) g = stack.pop(); break;
-      case 'cm': { const n = nums(); if (n.length === 6) g.ctm = mul(n, g.ctm); break; }
+      case 'cm': {
+        const n = nums();
+        if (n.length === 6) {
+          g.ctm = mul(n, g.ctm);
+          if (gnMatrix(n)) g.gn = true; // GoodNotes の手書きの行列の中(塗りで描いた筆の線など)
+        }
+        break;
+      }
       case 'w': { const n = nums(); if (n.length) g.w = n[n.length - 1]; break; }
       case 'd': { const n = nums(); g.dash = n.length > 1; break; } // [配列] 位相: 配列が空でなければ破線
       case 'CS': { const name = lastName(); g.cs = name ? env.cs(res, name) : null; g.sc = g.cs === 'cmyk' ? [0, 0, 0, 1] : g.cs === 'rgb' ? [0, 0, 0] : [0]; break; }
@@ -301,21 +313,26 @@ export function scanContent(bytes, res, env) {
           const was = path ? path.onlyRect : true;
           addPt(n[0], n[1]); addPt(n[0] + n[2], n[1]); addPt(n[0], n[1] + n[3]); addPt(n[0] + n[2], n[1] + n[3]);
           path.onlyRect = was && Math.abs(g.ctm[1]) < EPS && Math.abs(g.ctm[2]) < EPS;
+          path.rects++;
         }
         break;
       }
       case 'W': case 'W*': pendingClip = true; break;
       default:
         if (op === 'f' || op === 'F' || op === 'f*' || op === 'B' || op === 'B*' || op === 'b' || op === 'b*') {
-          if (path && opaque()) cover([path.x0, path.y0, path.x1, path.y1]);
+          // 手書きの行列の中の塗り(筆の線)と、小さな塗り(点など。長い辺が 30pt 未満)は、手書きどうしの重なりなので見ない
+          if (path && opaque() && !g.gn && Math.max(path.x1 - path.x0, path.y1 - path.y0) >= 30) cover([path.x0, path.y0, path.x1, path.y1]);
         } else if (op === 'Do' || op === 'EI') {
           // 画像・フォーム: 単位の四角を今の行列で写した範囲(フォームの中身の範囲は見ないで、保守的にページ全体とみなす)
           if (opaque()) {
             const name = op === 'Do' ? lastName() : null;
-            const form = name && env.isForm(res, name);
-            if (form) cover(box);
+            const form = name ? env.xobject(res, name) : { image: true };
+            if (!form) cover(box); // 読めないもの: 保守的にページ全体
             else {
-              const c = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => apply(g.ctm, x, y));
+              // 画像は単位の四角、フォームは /BBox を /Matrix と今の行列で写した範囲
+              const [bx0, by0, bx1, by1] = form.image ? [0, 0, 1, 1] : form.bbox;
+              const m = form.image ? g.ctm : mul(form.matrix, g.ctm);
+              const c = [[bx0, by0], [bx1, by0], [bx0, by1], [bx1, by1]].map(([x, y]) => apply(m, x, y));
               cover([Math.min(...c.map((p) => p[0])), Math.min(...c.map((p) => p[1])), Math.max(...c.map((p) => p[0])), Math.max(...c.map((p) => p[1]))]);
             }
           }
@@ -327,7 +344,7 @@ export function scanContent(bytes, res, env) {
     // 道のりを使い終える演算子: 切り抜きを決めて、道のりを捨てる
     if (op === 'n' || op === 'S' || op === 's' || op === 'f' || op === 'F' || op === 'f*' || op === 'B' || op === 'B*' || op === 'b' || op === 'b*') {
       if (pendingClip) {
-        const whole = path && path.onlyRect && box && path.x0 <= box[0] + 1 && path.y0 <= box[1] + 1 && path.x1 >= box[2] - 1 && path.y1 >= box[3] - 1;
+        const whole = path && path.onlyRect && path.rects === 1 && box && path.x0 <= box[0] + 1 && path.y0 <= box[1] + 1 && path.x1 >= box[2] - 1 && path.y1 >= box[3] - 1;
         if (!whole) g.clip = true;
         pendingClip = false;
       }
@@ -388,15 +405,10 @@ function scanInk(L, ctx, annots, env) {
 
 // GoodNotes の手書きの行列(縮尺の数字の並び)か /Ink の注釈が、PDF のどこかにありそうか。
 // pdf-lib で全体を読む前に、ストリームを展開して文字の並びを探すだけの軽い下見(ふつうの講義の PDF はここで終える)
-const SIG = [...'0.5454546 0 0 -0.5454546'].map((c) => c.charCodeAt(0));
-function hasBytes(b, pat) {
-  const first = pat[0], n = b.length - pat.length;
-  outer: for (let i = b.indexOf(first); i >= 0 && i <= n; i = b.indexOf(first, i + 1)) {
-    for (let k = 1; k < pat.length; k++) if (b[i + k] !== pat[k]) continue outer;
-    return true;
-  }
-  return false;
-}
+// 数の書き方が少し違っても(桁数・改行)見つかるように、正規表現で探す
+const SIG = /\.545\d*\s+0\s+0\s+-0?\.545/;
+const latin1 = (b) => new TextDecoder('latin1').decode(b);
+const hasSig = (b) => SIG.test(latin1(b));
 async function inflate(body) {
   const ds = new DecompressionStream('deflate');
   return new Uint8Array(await new Response(new Blob([body]).stream().pipeThrough(ds)).arrayBuffer());
@@ -411,8 +423,10 @@ export async function mayHaveInk(data) {
     const end = text.indexOf('endstream', start);
     if (end < 0) break;
     re.lastIndex = end + 9;
-    const dictAll = text.slice(Math.max(0, m.index - 600), m.index);
-    const dict = dictAll.slice(dictAll.lastIndexOf('<<'));
+    // ストリームの辞書: 直前の「n 0 obj」から stream まで(辞書の中に << >> が入れ子になっていてもよいように)
+    const dictAll = text.slice(Math.max(0, m.index - 2000), m.index);
+    const objAt = dictAll.lastIndexOf('obj');
+    const dict = objAt >= 0 ? dictAll.slice(objAt) : dictAll.slice(dictAll.lastIndexOf('<<'));
     if (/\/Subtype\s*\/Image/.test(dict)) continue;
     let stop = end;
     while (stop > start && (data[stop - 1] === 0x0a || data[stop - 1] === 0x0d)) stop--;
@@ -421,7 +435,7 @@ export async function mayHaveInk(data) {
       if (!/FlateDecode/.test(dict) || /\[\s*\/[^\]]*\//.test(dict.slice(dict.indexOf('/Filter')))) return true; // 読めない圧縮は、念のため pdf-lib で見る
       try { body = await inflate(body); } catch { return true; } // 展開できないものは、念のため pdf-lib で見る
     }
-    if (hasBytes(body, SIG) || /\/Subtype\s*\/Ink\b/.test(new TextDecoder('latin1').decode(body.subarray(0, 1 << 20)))) return true;
+    if (hasSig(body) || /\/Subtype\s*\/Ink\b/.test(latin1(body.subarray(0, 1 << 20)))) return true;
   }
   return false;
 }
@@ -440,15 +454,26 @@ export async function extractInk(L, data) {
   const env0 = {
     cs: (res, name) => csKind(L, ctx, res, name),
     gs: (res, name) => extGState(L, ctx, res, name),
-    isForm: (res, name) => {
+    // XObject の名前 → { image: true } | { bbox, matrix }(フォーム) | null(読めない)
+    xobject: (res, name) => {
       const dict = res && lookup(L, ctx, res.get(L.PDFName.of('XObject')));
       const x = dict instanceof L.PDFDict ? lookup(L, ctx, dict.get(L.PDFName.of(name))) : null;
-      const st = x && x.dict ? lookup(L, ctx, x.dict.get(L.PDFName.of('Subtype'))) : null;
-      return !(st instanceof L.PDFName && st.decodeText() === 'Image'); // 画像と分からないものはフォーム扱い(保守的)
+      if (!x || !x.dict) return null;
+      const st = lookup(L, ctx, x.dict.get(L.PDFName.of('Subtype')));
+      if (st instanceof L.PDFName && st.decodeText() === 'Image') return { image: true };
+      const nums = (key, len) => {
+        const a = lookup(L, ctx, x.dict.get(L.PDFName.of(key)));
+        if (!(a instanceof L.PDFArray) || a.size() !== len) return null;
+        const v = a.asArray().map((e) => num(L, lookup(L, ctx, e), NaN));
+        return v.every(Number.isFinite) ? v : null;
+      };
+      const bb = nums('BBox', 4);
+      if (!bb) return null;
+      return { bbox: [Math.min(bb[0], bb[2]), Math.min(bb[1], bb[3]), Math.max(bb[0], bb[2]), Math.max(bb[1], bb[3])], matrix: nums('Matrix', 6) || [1, 0, 0, 1, 0, 0] };
     },
   };
   const all = doc.getPages();
-  // 内容ストリーム・注釈の参照が、いくつのページから使われているか(ほかのページでも使うものは消さない)
+  // 内容ストリームの参照が、いくつのページから使われているか(ほかのページでまだ使うものは消さない)
   const uses = new Map();
   const count = (r) => { if (r instanceof L.PDFRef) uses.set(String(r), (uses.get(String(r)) || 0) + 1); };
   for (const page of all) {
@@ -477,7 +502,7 @@ export async function extractInk(L, data) {
       const cref = node.get(L.PDFName.of('Contents'));
       const contents = lookup(L, ctx, cref);
       const bytes = contents ? contentBytes(L, ctx, contents) : null;
-      if (bytes && hasBytes(bytes, SIG)) {
+      if (bytes && hasSig(bytes)) {
         const { lines, cut } = scanContent(bytes, res, env);
         if (cut.length) {
           const parts = [];
@@ -490,7 +515,12 @@ export async function extractInk(L, data) {
           node.set(L.PDFName.of('Contents'), ctx.register(ctx.flateStream(nb)));
           // 古い内容ストリームは、ほかのページで使っていなければ消す(手書きのデータを PDF に残さない)
           const olds = [cref, ...(contents instanceof L.PDFArray ? contents.asArray() : [])];
-          for (const r of olds) if (r instanceof L.PDFRef && uses.get(String(r)) === 1) drop.push(r);
+          for (const r of olds) {
+            if (!(r instanceof L.PDFRef)) continue;
+            const left = (uses.get(String(r)) || 1) - 1;
+            uses.set(String(r), left);
+            if (left === 0) drop.push(r);
+          }
           out.lines.push(...lines);
         }
       }
