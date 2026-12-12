@@ -239,7 +239,7 @@ export function scanContent(bytes, res, env) {
   const lastName = () => { for (let k = ops.length - 1; k >= 0; k--) if (ops[k].k === 'm') return ops[k].v; return undefined; };
   const addPt = (x, y) => {
     const [X, Y] = apply(g.ctm, x, y);
-    if (!path) path = { x0: X, y0: Y, x1: X, y1: Y, onlyRect: true, rects: 0 };
+    if (!path) path = { x0: X, y0: Y, x1: X, y1: Y, onlyRect: true, rects: 0, curves: 0, segs: 0 };
     path.x0 = Math.min(path.x0, X); path.y0 = Math.min(path.y0, Y); path.x1 = Math.max(path.x1, X); path.y1 = Math.max(path.y1, Y);
   };
   // 不透明なものが範囲 b に描かれた: それより前の手書きで重なるものは残す
@@ -305,8 +305,8 @@ export function scanContent(bytes, res, env) {
         break;
       }
       // 道のり(範囲だけ追う)
-      case 'm': case 'l': { const n = nums(); if (n.length >= 2) { addPt(n[0], n[1]); if (path) path.onlyRect = false; } break; }
-      case 'c': case 'v': case 'y': { const n = nums(); for (let k = 0; k + 1 < n.length; k += 2) addPt(n[k], n[k + 1]); if (path) path.onlyRect = false; break; }
+      case 'm': case 'l': { const n = nums(); if (n.length >= 2) { addPt(n[0], n[1]); path.onlyRect = false; path.segs++; } break; }
+      case 'c': case 'v': case 'y': { const n = nums(); for (let k = 0; k + 1 < n.length; k += 2) addPt(n[k], n[k + 1]); if (path) { path.onlyRect = false; path.curves++; path.segs++; } break; }
       case 're': {
         const n = nums();
         if (n.length === 4) {
@@ -320,10 +320,15 @@ export function scanContent(bytes, res, env) {
       case 'W': case 'W*': pendingClip = true; break;
       default:
         if (op === 'f' || op === 'F' || op === 'f*' || op === 'B' || op === 'B*' || op === 'b' || op === 'b*') {
-          // 手書きの行列の中の塗り(筆の線)と、小さな塗り(点など。長い辺が 30pt 未満)は、手書きどうしの重なりなので見ない
-          if (path && opaque() && !g.gn && Math.max(path.x1 - path.x0, path.y1 - path.y0) >= 30) cover([path.x0, path.y0, path.x1, path.y1]);
+          // 小さな塗り(点など。長い辺が 30pt 未満)と、手書きの行列の中の筆の線(曲線の輪郭)は、手書きどうしの重なりなので見ない。
+          // 手書きの行列の中でも、四角や少ない辺の多角形で縦横とも 30pt 以上のもの(塗りつぶした図形・答えを隠す帯)は覆うものとみなす
+          if (path && opaque()) {
+            const w = path.x1 - path.x0, h = path.y1 - path.y0;
+            const shape = !path.curves && path.segs <= 12 && Math.min(w, h) >= 30;
+            if (g.gn ? shape : Math.max(w, h) >= 30) cover([path.x0, path.y0, path.x1, path.y1]);
+          }
         } else if (op === 'Do' || op === 'EI') {
-          // 画像・フォーム: 単位の四角を今の行列で写した範囲(フォームの中身の範囲は見ないで、保守的にページ全体とみなす)
+          // 画像・フォームが上に描かれる: その範囲で覆う
           if (opaque()) {
             const name = op === 'Do' ? lastName() : null;
             const form = name ? env.xobject(res, name) : { image: true };
@@ -428,12 +433,21 @@ export async function mayHaveInk(data) {
     const objAt = dictAll.lastIndexOf('obj');
     const dict = objAt >= 0 ? dictAll.slice(objAt) : dictAll.slice(dictAll.lastIndexOf('<<'));
     if (/\/Subtype\s*\/Image/.test(dict)) continue;
+    // 中身の長さ: 辞書に数で書いてあればそれを使う。なければ endstream の前の改行を除く
+    // (圧縮したデータの最後のバイトがたまたま改行のこともあるので、展開に失敗したら改行を1つずつ戻して試す)
+    const len = /\/Length\s+(\d+)(?!\s+\d+\s+R)/.exec(dict);
     let stop = end;
-    while (stop > start && (data[stop - 1] === 0x0a || data[stop - 1] === 0x0d)) stop--;
-    let body = data.subarray(start, stop);
-    if (/\/Filter/.test(dict)) {
-      if (!/FlateDecode/.test(dict) || /\[\s*\/[^\]]*\//.test(dict.slice(dict.indexOf('/Filter')))) return true; // 読めない圧縮は、念のため pdf-lib で見る
-      try { body = await inflate(body); } catch { return true; } // 展開できないものは、念のため pdf-lib で見る
+    const exact = len && start + +len[1] <= end ? start + +len[1] : -1;
+    if (exact < 0) while (stop > start && (data[stop - 1] === 0x0a || data[stop - 1] === 0x0d)) stop--;
+    let body = data.subarray(start, exact >= 0 ? exact : stop);
+    const filter = /\/Filter\s*(\/[A-Za-z0-9]+|\[[^\]]*\])/.exec(dict);
+    if (filter) {
+      if (filter[1] !== '/FlateDecode' && !/^\[\s*\/FlateDecode\s*\]$/.test(filter[1])) return true; // 読めない圧縮は、念のため pdf-lib で見る
+      let ok = false;
+      for (let e = body.length + start; e <= end && e <= stop + 2 && !ok; e++) {
+        try { body = await inflate(data.subarray(start, e)); ok = true; } catch { if (exact >= 0) break; }
+      }
+      if (!ok) return true; // 展開できないものは、念のため pdf-lib で見る
     }
     if (hasSig(body) || /\/Subtype\s*\/Ink\b/.test(latin1(body.subarray(0, 1 << 20)))) return true;
   }

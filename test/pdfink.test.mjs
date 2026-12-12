@@ -189,3 +189,17 @@ test('フォーム(Do)は /BBox の範囲だけを覆うものとみなす', asy
   assert.ok(await run('Far', '300 10')); // 離れた所のフォーム
   assert.equal(await run('Near', '0 480'), null); // 手書きに重なるフォーム
 });
+
+test('下見: 圧縮したデータの最後のバイトが改行でも、手書きのない PDF は「なし」と答える', async () => {
+  const zlib = await import('node:zlib');
+  let body, k = 0;
+  do { body = zlib.deflateSync(Buffer.from(`0 0 m ${k++} 10 l S`)); } while (body[body.length - 1] !== 0x0a);
+  const head = Buffer.from('%PDF-1.4\n4 0 obj\n<< /Filter /FlateDecode /Length 5 0 R >>\nstream\n');
+  const pdf = new Uint8Array(Buffer.concat([head, body, Buffer.from('\nendstream\nendobj\n5 0 obj ' + body.length + ' endobj\n%%EOF\n')]));
+  assert.equal(await mayHaveInk(pdf), false);
+});
+
+test('手書きの行列の中でも、塗りつぶした四角(答えを隠す帯など)は手書きを覆うものとみなす', async () => {
+  const hide = `0 0 0 RG ${ink1()} 1 0 0 rg q ${S} 587.52 cm 80 80 m 200 80 l 200 160 l 80 160 l h f Q`;
+  assert.equal(await extractInk(L, await gnPdf(hide)), null);
+});
