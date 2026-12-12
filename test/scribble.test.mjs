@@ -53,6 +53,9 @@ test('ふつうの線・字はごしごしではない', () => {
   // W・M(折り返しが3回)。縦長でも
   assert.equal(isScribble(path([[0, 0], [10, 60], [20, 10], [30, 60], [40, 0]]), 1, 400), false);
   assert.equal(isScribble(path([[0, 60], [8, 0], [16, 50], [24, 0], [32, 60]]), 1, 400), false);
+  // 「そ」・続け字の「三」(折り返し4回)
+  assert.equal(isScribble(path([[0, 0], [30, 0], [2, 14], [32, 14], [4, 28], [34, 28]]), 1, 500), false);
+  assert.equal(isScribble(path([[10, 0], [35, 0], [0, 22], [40, 18], [8, 30], [26, 40]]), 1, 500), false);
   // Z・「己」のような折れ(折り返し2回)
   assert.equal(isScribble(path([[0, 0], [40, 0], [0, 40], [40, 40]]), 1, 400), false);
   assert.equal(isScribble(path([[0, 0], [40, 0], [40, 20], [0, 20], [0, 45], [45, 45], [45, 35]]), 1, 600), false);

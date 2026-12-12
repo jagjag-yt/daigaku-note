@@ -13,13 +13,13 @@ const { chromium } = require('playwright');
   const box = await page.locator('.page').first().boundingBox();
   const ox = box.x + 100, oy = box.y + 150;
   // ペンの入力を、点の間を少し待ちながら送る(dt: 点の間のミリ秒)
-  const stroke = (pts, dt = 8) => page.evaluate(async ({ pts, ox, oy, dt }) => {
+  const stroke = (pts, dt = 8, end = 'pointerup') => page.evaluate(async ({ pts, ox, oy, dt, end }) => {
     const el = document.querySelector('.page .ink');
     const f = (type, [x, y], buttons) => el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 7, pointerType: 'pen', isPrimary: true, clientX: ox + x, clientY: oy + y, pressure: buttons ? 0.5 : 0, buttons }));
     f('pointerdown', pts[0], 1);
     for (const p of pts.slice(1)) { await new Promise((r) => setTimeout(r, dt)); f('pointermove', p, 1); }
-    f('pointerup', pts[pts.length - 1], 0);
-  }, { pts, ox, oy, dt });
+    f(end, pts[pts.length - 1], 0);
+  }, { pts, ox, oy, dt, end });
   // 今ある線(足した・消した・戻したの記録をたどる)
   const alive = () => page.evaluate(() => new Promise((res) => { const r = indexedDB.open('daigaku-note'); r.onsuccess = () => { const q = r.result.transaction('ops').objectStore('ops').getAll(); q.onsuccess = () => {
     const s = new Map(), on = new Set();
@@ -54,6 +54,18 @@ const { chromium } = require('playwright');
   const n1 = (await alive()).length;
   await stroke(scrub(-5, 50, 294, 8), 80); await page.waitForTimeout(400);
   res.slowAdded = (await alive()).length - n1;
+  // 6. 蛍光ペンの帯の上でごしごし: ペンの線に当たっていないので消さない(ふつうの線として残る)
+  await page.keyboard.press('h');
+  await stroke(line(0, 80, 500)); await page.waitForTimeout(200);
+  await page.keyboard.press('p');
+  const n3 = (await alive()).length;
+  await stroke(scrub(10, 50, 494, 8), 6); await page.waitForTimeout(400);
+  res.onMarker = (await alive()).length - n3;
+  // 7. 入力が取り消された(pointercancel)直後に「元に戻す」: その線が戻る(前の線ではなく)
+  const n4 = (await alive()).length;
+  await stroke(line(0, 60, 600), 8, 'pointercancel');
+  await page.click('#undo'); await page.waitForTimeout(300);
+  res.cancelUndo = (await alive()).length - n4;
   // 5. 設定で切る: 線の上でごしごししても消さない(ごしごしの線が足される)
   await page.click('#more-btn'); await page.click('#open-settings');
   res.setting = await page.getAttribute('#set-scribble', 'aria-checked');
@@ -65,7 +77,7 @@ const { chromium } = require('playwright');
   await stroke(scrub(-5, 50, 394, 8), 6); await page.waitForTimeout(400);
   res.offAdded = (await alive()).length - n2;
   console.log(JSON.stringify(res), errs);
-  const ok = res.before === 2 && res.after === 1 && res.undone === 2 && res.kept[0] > 150 && /消しました/.test(res.toast || '') && res.emptyKept === 1 && res.slowAdded === 1 && res.setting === 'true' && res.settingOff === 'false' && res.offAdded === 1 && !errs.length;
+  const ok = res.before === 2 && res.after === 1 && res.undone === 2 && res.kept[0] > 150 && /消しました/.test(res.toast || '') && res.emptyKept === 1 && res.slowAdded === 1 && res.setting === 'true' && res.settingOff === 'false' && res.offAdded === 1 && res.onMarker === 1 && res.cancelUndo === 0 && !errs.length;
   await b.close();
   if (!ok) { console.error('NG'); process.exit(1); }
   console.log('OK');
