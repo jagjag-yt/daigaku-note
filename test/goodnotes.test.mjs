@@ -270,3 +270,18 @@ test('PDF の手書きと同じ線が notes/ にもあれば、二重に足さ�
   assert.equal(addPdfInk(ops, 'n', 'p', ink, 100, [note]), 1);
   assert.equal(ops[0].p.s.pts[0], 50);
 });
+
+test('PDF の手書きを、画像などより下(z = -1)に置ける', () => {
+  const ops = [];
+  _test.addPdfInk(ops, 'n', 'p', { w: 100, lines: [{ line: [[1, 1], [5, 5]], color: '#000000', width: 1, marker: true }] }, 200, [], -1);
+  assert.equal(ops[0].p.s.z, -1);
+  assert.equal(ops[0].p.s.tool, 'marker');
+  assert.equal(ops[0].p.s.pts[0], 2); // ページの幅 200 ÷ PDF の幅 100
+});
+
+test('取り込み: 手書きらしい PDF が壊れていても、元の PDF を背景にして取り込む', async () => {
+  const bad = enc.encode('%PDF-1.3\n1 0 obj << /Length 60 >> stream\nq 0.5454546 0 0 -0.5454546 0 100 cm 1 1 m 2 2 l S Q\nendstream endobj\n%%EOF\n');
+  const { page, r } = await importZip([['index.events.pb', events()], ['attachments/' + ATT, bad]]);
+  assert.equal(page.bg.type, 'pdf');
+  assert.equal(r.strokes, 0);
+});

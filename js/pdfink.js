@@ -5,6 +5,7 @@
 // iPad の GoodNotes が書き出した PDF では、線は1本ずつ次の形で入っている(実物の .goodnotes 12冊で確かめた):
 //
 //   q 0.5454546 0 0 -0.5454546 0 <ページの高さ> cm  x y m  … c  … c  S  Q
+//   (投げ縄で動かした線は、行列の移動の部分が変わる: q 0.5454546 0 0 -0.5454546 6.023 569.451 cm …)
 //
 // 0.5454546 = 72/132(GoodNotes の座標 → PDF の pt)。太さ(w)・色(SC)・透明度(gs の CA)は q の外で1回だけ決め、
 // あとの線に引き継ぐ。蛍光ペンは /CA 0.5 と /BM /Multiply。この形にぴったり合うものだけを線にして、PDF からは取り除く。
@@ -46,10 +47,11 @@ export function tokenize(b) {
     if (c === 47) { // /名前
       i++;
       while (i < n && !WS.has(b[i]) && !DELIM.has(b[i])) i++;
-      out.push({ k: 'm', v: String.fromCharCode(...b.subarray(s + 1, i)), s, e: i });
+      out.push({ k: 'm', v: String.fromCharCode(...b.subarray(s + 1, Math.min(i, s + 257))), s, e: i });
       continue;
     }
     while (i < n && !WS.has(b[i]) && !DELIM.has(b[i])) i++;
+    if (i - s > 256) { out.push({ k: 'x', s, e: i }); continue; } // 長すぎるものは演算子でも数でもない
     const w = String.fromCharCode(...b.subarray(s, i));
     if (NUM.test(w)) { out.push({ k: 'n', v: +w, s, e: i }); continue; }
     out.push({ k: 'o', v: w, s, e: i });
@@ -101,7 +103,7 @@ function inkBlock(T, i) {
   if (!t || t.k !== 'o' || t.v !== 'cm') return null;
   for (let k = 1; k <= 6; k++) if (T[i + k].k !== 'n') return null;
   const m = [1, 2, 3, 4, 5, 6].map((k) => T[i + k].v);
-  if (Math.abs(m[0] - SCALE) > EPS || Math.abs(m[3] + SCALE) > EPS || Math.abs(m[1]) > EPS || Math.abs(m[2]) > EPS || Math.abs(m[4]) > EPS) return null;
+  if (Math.abs(m[0] - SCALE) > EPS || Math.abs(m[3] + SCALE) > EPS || Math.abs(m[1]) > EPS || Math.abs(m[2]) > EPS) return null; // 移動(e, f)は、投げ縄で動かした線に入る
   const segs = [];
   let j = i + 8, nums = [];
   for (; j < T.length; j++) {
@@ -180,7 +182,7 @@ function csKind(L, ctx, res, name) {
   }
   return null;
 }
-// gs の名前 → { CA, BM, LW }(書いてあるものだけ)
+// gs の名前 → { CA, ca, BM, LW, dash, smask }(書いてあるものだけ)
 function extGState(L, ctx, res, name) {
   const dict = res && lookup(L, ctx, res.get(L.PDFName.of('ExtGState')));
   const g = dict instanceof L.PDFDict ? lookup(L, ctx, dict.get(L.PDFName.of(name))) : null;
@@ -190,6 +192,13 @@ function extGState(L, ctx, res, name) {
   if (ca instanceof L.PDFNumber) out.CA = ca.asNumber();
   const lw = lookup(L, ctx, g.get(L.PDFName.of('LW')));
   if (lw instanceof L.PDFNumber) out.LW = lw.asNumber();
+  const fa = lookup(L, ctx, g.get(L.PDFName.of('ca')));
+  if (fa instanceof L.PDFNumber) out.ca = fa.asNumber();
+  // 破線(/D [[…] 位相])と、柔らかいマスク(None 以外)は手書きにしない印として返す
+  const d = lookup(L, ctx, g.get(L.PDFName.of('D')));
+  if (d instanceof L.PDFArray) { const a = lookup(L, ctx, d.get(0)); out.dash = a instanceof L.PDFArray && a.size() > 0; }
+  const sm = lookup(L, ctx, g.get(L.PDFName.of('SMask')));
+  if (sm !== undefined) out.smask = !(sm instanceof L.PDFName && sm.decodeText() === 'None');
   let bm = lookup(L, ctx, g.get(L.PDFName.of('BM')));
   if (bm instanceof L.PDFArray) bm = lookup(L, ctx, bm.get(0));
   if (bm instanceof L.PDFName) out.BM = bm.decodeText();
@@ -212,30 +221,52 @@ function contentBytes(L, ctx, contents) {
 }
 
 // 1ページの内容ストリームから手書きを探す。返り値 { lines: [...], cut: [[始まり, 終わり], …] }
+// env.box = ページの見える範囲 [x0, y0, x1, y1](切り抜きがページ全体かを見る)。
+// 次のものは手書きにせず背景に残す: 切り抜き(W)の中・破線・柔らかいマスク付き、
+// あとから不透明な塗り・画像が上に重なるもの(取り出すと、隠れていた部分が上に出てしまうため)
 export function scanContent(bytes, res, env) {
   const T = tokenize(bytes);
-  const lines = [], cut = [];
-  let g = { ctm: [1, 0, 0, 1, 0, 0], w: 1, cs: 'gray', sc: [0], CA: 1, BM: 'Normal' };
+  const found = []; // { lines, s, e, box: [x0, y0, x1, y1](PDF の座標), covered }
+  let g = { ctm: [1, 0, 0, 1, 0, 0], w: 1, cs: 'gray', sc: [0], CA: 1, ca: 1, BM: 'Normal', clip: false, dash: false, smask: false };
   const stack = [];
   let ops = [];
+  let path = null; // 今の道のりの範囲(PDF の座標)と、ページ全体を覆う四角だけか
+  let pendingClip = false;
+  const nums = () => ops.filter((x) => x.k === 'n').map((x) => x.v);
+  const lastName = () => { for (let k = ops.length - 1; k >= 0; k--) if (ops[k].k === 'm') return ops[k].v; return undefined; };
+  const addPt = (x, y) => {
+    const [X, Y] = apply(g.ctm, x, y);
+    if (!path) path = { x0: X, y0: Y, x1: X, y1: Y, onlyRect: true };
+    path.x0 = Math.min(path.x0, X); path.y0 = Math.min(path.y0, Y); path.x1 = Math.max(path.x1, X); path.y1 = Math.max(path.y1, Y);
+  };
+  // 不透明なものが範囲 b に描かれた: それより前の手書きで重なるものは残す
+  const cover = (b) => {
+    if (!b) return;
+    for (const f of found) if (!f.covered && f.box[0] < b[2] && b[0] < f.box[2] && f.box[1] < b[3] && b[1] < f.box[3]) f.covered = true;
+  };
+  const opaque = () => g.ca >= 0.99 && (g.BM === 'Normal' || g.BM === 'Compatible') && !g.smask;
+  const box = env.box;
   for (let i = 0; i < T.length; i++) {
     const t = T[i];
     if (t.k !== 'o') { ops.push(t); continue; }
-    const nums = ops.filter((x) => x.k === 'n').map((x) => x.v);
-    const name = [...ops].reverse().find((x) => x.k === 'm')?.v;
-    switch (t.v) {
+    const op = t.v;
+    switch (op) {
       case 'q': {
         const blk = inkBlock(T, i);
         if (blk) {
           const color = colorHex(g.cs, g.sc);
           const ctm = mul(blk.m, g.ctm);
-          if (color && g.CA > 0.02 && g.w > 0) {
+          if (color && g.CA > 0.02 && g.w > 0 && !g.clip && !g.dash && !g.smask) {
             const sc = Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]));
             const marker = g.BM === 'Multiply' || g.CA < 0.9;
-            for (const line of pathLines(blk.segs, ctm, env.toPage, env.unit)) {
-              lines.push({ line, color, width: g.w * sc * env.k, marker });
-            }
-            cut.push([t.s, T[blk.end - 1].e]);
+            const width = g.w * sc;
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            const raw = pathLines(blk.segs, ctm, (x, y) => {
+              x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+              return env.toPage(x, y);
+            }, env.unit);
+            const h = width / 2;
+            found.push({ lines: raw.map((line) => ({ line, color, width: width * env.k, marker })), s: t.s, e: T[blk.end - 1].e, box: [x0 - h, y0 - h, x1 + h, y1 + h], covered: false });
             i = blk.end - 1;
             break;
           }
@@ -244,25 +275,79 @@ export function scanContent(bytes, res, env) {
         break;
       }
       case 'Q': if (stack.length) g = stack.pop(); break;
-      case 'cm': if (nums.length === 6) g.ctm = mul(nums, g.ctm); break;
-      case 'w': if (nums.length) g.w = nums[nums.length - 1]; break;
-      case 'CS': g.cs = name ? env.cs(res, name) : null; g.sc = g.cs === 'cmyk' ? [0, 0, 0, 1] : g.cs === 'rgb' ? [0, 0, 0] : [0]; break;
-      case 'SC': case 'SCN': g.sc = ops.some((x) => x.k === 'm') ? null : nums; break;
-      case 'G': g.cs = 'gray'; g.sc = nums; break;
-      case 'RG': g.cs = 'rgb'; g.sc = nums; break;
-      case 'K': g.cs = 'cmyk'; g.sc = nums; break;
-      case 'gs': if (name) { const e = env.gs(res, name); if ('CA' in e) g.CA = e.CA; if ('BM' in e) g.BM = e.BM; if ('LW' in e) g.w = e.LW; } break;
-      default: break;
+      case 'cm': { const n = nums(); if (n.length === 6) g.ctm = mul(n, g.ctm); break; }
+      case 'w': { const n = nums(); if (n.length) g.w = n[n.length - 1]; break; }
+      case 'd': { const n = nums(); g.dash = n.length > 1; break; } // [配列] 位相: 配列が空でなければ破線
+      case 'CS': { const name = lastName(); g.cs = name ? env.cs(res, name) : null; g.sc = g.cs === 'cmyk' ? [0, 0, 0, 1] : g.cs === 'rgb' ? [0, 0, 0] : [0]; break; }
+      case 'SC': case 'SCN': g.sc = ops.some((x) => x.k === 'm') ? null : nums(); break;
+      case 'G': g.cs = 'gray'; g.sc = nums(); break;
+      case 'RG': g.cs = 'rgb'; g.sc = nums(); break;
+      case 'K': g.cs = 'cmyk'; g.sc = nums(); break;
+      case 'gs': {
+        const name = lastName();
+        if (name) {
+          const e = env.gs(res, name);
+          for (const k of ['CA', 'ca', 'BM', 'dash', 'smask']) if (k in e) g[k] = e[k];
+          if ('LW' in e) g.w = e.LW;
+        }
+        break;
+      }
+      // 道のり(範囲だけ追う)
+      case 'm': case 'l': { const n = nums(); if (n.length >= 2) { addPt(n[0], n[1]); if (path) path.onlyRect = false; } break; }
+      case 'c': case 'v': case 'y': { const n = nums(); for (let k = 0; k + 1 < n.length; k += 2) addPt(n[k], n[k + 1]); if (path) path.onlyRect = false; break; }
+      case 're': {
+        const n = nums();
+        if (n.length === 4) {
+          const was = path ? path.onlyRect : true;
+          addPt(n[0], n[1]); addPt(n[0] + n[2], n[1]); addPt(n[0], n[1] + n[3]); addPt(n[0] + n[2], n[1] + n[3]);
+          path.onlyRect = was && Math.abs(g.ctm[1]) < EPS && Math.abs(g.ctm[2]) < EPS;
+        }
+        break;
+      }
+      case 'W': case 'W*': pendingClip = true; break;
+      default:
+        if (op === 'f' || op === 'F' || op === 'f*' || op === 'B' || op === 'B*' || op === 'b' || op === 'b*') {
+          if (path && opaque()) cover([path.x0, path.y0, path.x1, path.y1]);
+        } else if (op === 'Do' || op === 'EI') {
+          // 画像・フォーム: 単位の四角を今の行列で写した範囲(フォームの中身の範囲は見ないで、保守的にページ全体とみなす)
+          if (opaque()) {
+            const name = op === 'Do' ? lastName() : null;
+            const form = name && env.isForm(res, name);
+            if (form) cover(box);
+            else {
+              const c = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => apply(g.ctm, x, y));
+              cover([Math.min(...c.map((p) => p[0])), Math.min(...c.map((p) => p[1])), Math.max(...c.map((p) => p[0])), Math.max(...c.map((p) => p[1]))]);
+            }
+          }
+        } else if (op === 'sh') {
+          if (opaque()) cover(box);
+        }
+        break;
+    }
+    // 道のりを使い終える演算子: 切り抜きを決めて、道のりを捨てる
+    if (op === 'n' || op === 'S' || op === 's' || op === 'f' || op === 'F' || op === 'f*' || op === 'B' || op === 'B*' || op === 'b' || op === 'b*') {
+      if (pendingClip) {
+        const whole = path && path.onlyRect && box && path.x0 <= box[0] + 1 && path.y0 <= box[1] + 1 && path.x1 >= box[2] - 1 && path.y1 >= box[3] - 1;
+        if (!whole) g.clip = true;
+        pendingClip = false;
+      }
+      path = null;
     }
     ops = [];
+  }
+  const lines = [], cut = [];
+  for (const f of found) {
+    if (f.covered) continue;
+    lines.push(...f.lines);
+    cut.push([f.s, f.e]);
   }
   return { lines, cut };
 }
 
-// 注釈の手書き(/Ink)。返り値 { lines, keep: 残す注釈の参照の並び } / 何もなければ null
+// 注釈の手書き(/Ink)。返り値 { lines, keep: 残す注釈の参照の並び, drop: 取り除いた注釈(とそのポップアップ)の参照 } / 何もなければ null
 function scanInk(L, ctx, annots, env) {
   if (!(annots instanceof L.PDFArray)) return null;
-  const lines = [], keep = [];
+  const lines = [], keep = [], drop = [];
   let found = false;
   for (const ref of annots.asArray()) {
     const a = lookup(L, ctx, ref);
@@ -272,7 +357,7 @@ function scanInk(L, ctx, annots, env) {
     const c = ink && lookup(L, ctx, a.get(L.PDFName.of('C')));
     const comps = c instanceof L.PDFArray ? c.asArray().map((v) => num(L, lookup(L, ctx, v), NaN)) : [0];
     const color = colorHex({ 1: 'gray', 3: 'rgb', 4: 'cmyk' }[comps.length], comps);
-    if (!(ink instanceof L.PDFArray) || flags & 2 || !color) { keep.push(ref); continue; } // 隠した注釈・色のない注釈は残す
+    if (!(ink instanceof L.PDFArray) || flags & (2 | 32) || !color) { keep.push(ref); continue; } // 隠した注釈・色のない注釈は残す
     const bs = lookup(L, ctx, a.get(L.PDFName.of('BS')));
     const border = lookup(L, ctx, a.get(L.PDFName.of('Border')));
     let w = 1;
@@ -292,56 +377,141 @@ function scanInk(L, ctx, annots, env) {
     if (!got.length) { keep.push(ref); continue; }
     lines.push(...got);
     found = true;
+    if (ref instanceof L.PDFRef) drop.push(ref);
+    const pop = a.get(L.PDFName.of('Popup'));
+    if (pop instanceof L.PDFRef) drop.push(pop);
   }
-  return found ? { lines, keep } : null;
+  if (!found) return null;
+  const gone = new Set(drop.map(String));
+  return { lines, keep: keep.filter((r) => !gone.has(String(r))), drop };
 }
+
+// GoodNotes の手書きの行列(縮尺の数字の並び)か /Ink の注釈が、PDF のどこかにありそうか。
+// pdf-lib で全体を読む前に、ストリームを展開して文字の並びを探すだけの軽い下見(ふつうの講義の PDF はここで終える)
+const SIG = [...'0.5454546 0 0 -0.5454546'].map((c) => c.charCodeAt(0));
+function hasBytes(b, pat) {
+  const first = pat[0], n = b.length - pat.length;
+  outer: for (let i = b.indexOf(first); i >= 0 && i <= n; i = b.indexOf(first, i + 1)) {
+    for (let k = 1; k < pat.length; k++) if (b[i + k] !== pat[k]) continue outer;
+    return true;
+  }
+  return false;
+}
+async function inflate(body) {
+  const ds = new DecompressionStream('deflate');
+  return new Uint8Array(await new Response(new Blob([body]).stream().pipeThrough(ds)).arrayBuffer());
+}
+export async function mayHaveInk(data) {
+  const text = new TextDecoder('latin1').decode(data);
+  if (/\/Subtype\s*\/Ink\b/.test(text)) return true;
+  const re = /(?:^|[^d])stream\r?\n/g;
+  let m;
+  while ((m = re.exec(text))) {
+    const start = m.index + m[0].length;
+    const end = text.indexOf('endstream', start);
+    if (end < 0) break;
+    re.lastIndex = end + 9;
+    const dictAll = text.slice(Math.max(0, m.index - 600), m.index);
+    const dict = dictAll.slice(dictAll.lastIndexOf('<<'));
+    if (/\/Subtype\s*\/Image/.test(dict)) continue;
+    let stop = end;
+    while (stop > start && (data[stop - 1] === 0x0a || data[stop - 1] === 0x0d)) stop--;
+    let body = data.subarray(start, stop);
+    if (/\/Filter/.test(dict)) {
+      if (!/FlateDecode/.test(dict) || /\[\s*\/[^\]]*\//.test(dict.slice(dict.indexOf('/Filter')))) return true; // 読めない圧縮は、念のため pdf-lib で見る
+      try { body = await inflate(body); } catch { return true; } // 展開できないものは、念のため pdf-lib で見る
+    }
+    if (hasBytes(body, SIG) || /\/Subtype\s*\/Ink\b/.test(new TextDecoder('latin1').decode(body.subarray(0, 1 << 20)))) return true;
+  }
+  return false;
+}
+
+// これより大きい PDF は抜き出さない(iPad でメモリが足りなくなるのを避ける)
+export const MAX_PDF = 150 * 1024 * 1024;
 
 // PDF(バイト列)から手書きを抜き出す。L = pdf-lib。
 // 返り値 { pages: [{ w, h, lines: [{ line: [[x, y], …], color, width, marker }] } | null, …], data: 手書きを除いた PDF }
-// 手書きが見つからなければ null(元の PDF をそのまま使う)。座標はページの左上が原点の pt
+// 手書きが見つからなければ null(元の PDF をそのまま使う)。座標はページの左上(見える範囲の左上)が原点の pt
 export async function extractInk(L, data) {
+  if (data.length > MAX_PDF || !(await mayHaveInk(data))) return null;
   const doc = await L.PDFDocument.load(data, { ignoreEncryption: true, updateMetadata: false });
   if (doc.isEncrypted) return null;
   const ctx = doc.context;
   const env0 = {
     cs: (res, name) => csKind(L, ctx, res, name),
     gs: (res, name) => extGState(L, ctx, res, name),
+    isForm: (res, name) => {
+      const dict = res && lookup(L, ctx, res.get(L.PDFName.of('XObject')));
+      const x = dict instanceof L.PDFDict ? lookup(L, ctx, dict.get(L.PDFName.of(name))) : null;
+      const st = x && x.dict ? lookup(L, ctx, x.dict.get(L.PDFName.of('Subtype'))) : null;
+      return !(st instanceof L.PDFName && st.decodeText() === 'Image'); // 画像と分からないものはフォーム扱い(保守的)
+    },
   };
+  const all = doc.getPages();
+  // 内容ストリーム・注釈の参照が、いくつのページから使われているか(ほかのページでも使うものは消さない)
+  const uses = new Map();
+  const count = (r) => { if (r instanceof L.PDFRef) uses.set(String(r), (uses.get(String(r)) || 0) + 1); };
+  for (const page of all) {
+    const c = page.node.get(L.PDFName.of('Contents'));
+    count(c);
+    const ca = lookup(L, ctx, c);
+    if (ca instanceof L.PDFArray) ca.asArray().forEach(count);
+  }
+  const drop = [];
   const pages = [];
   let any = false;
-  for (const page of doc.getPages()) {
-    const box = page.getCropBox();
-    if (page.getRotation().angle % 360 || !(box.width > 0) || !(box.height > 0)) { pages.push(null); continue; } // 回したページは扱わない
-    const node = page.node;
-    const env = { ...env0, k: 1, unit: 1.5, toPage: (x, y) => [x - box.x, box.y + box.height - y] };
-    const res = inherited(L, node, 'Resources');
-    const out = { w: box.width, h: box.height, lines: [] };
-    const contents = lookup(L, ctx, node.get(L.PDFName.of('Contents')));
-    const bytes = contents ? contentBytes(L, ctx, contents) : null;
-    if (bytes) {
-      const { lines, cut } = scanContent(bytes, res instanceof L.PDFDict ? res : null, env);
-      if (cut.length) {
-        const parts = [];
-        let at = 0;
-        for (const [s, e] of cut) { parts.push(bytes.subarray(at, s)); at = e; }
-        parts.push(bytes.subarray(at));
-        const total = parts.reduce((a, p) => a + p.length, 0);
-        const nb = new Uint8Array(total);
-        let o = 0;
-        for (const p of parts) { nb.set(p, o); o += p.length; }
-        node.set(L.PDFName.of('Contents'), ctx.register(ctx.flateStream(nb)));
-        out.lines.push(...lines);
+  for (const page of all) {
+    await new Promise((r) => setTimeout(r, 0)); // ページごとに画面の処理を譲る
+    let out = null;
+    try {
+      const crop = page.getCropBox(), media = page.getMediaBox();
+      // pdf.js と同じく、見える範囲は CropBox と MediaBox の重なり
+      const x0 = Math.max(crop.x, media.x), y0 = Math.max(crop.y, media.y);
+      const x1 = Math.min(crop.x + crop.width, media.x + media.width), y1 = Math.min(crop.y + crop.height, media.y + media.height);
+      if (page.getRotation().angle % 360 || !(x1 > x0) || !(y1 > y0)) { pages.push(null); continue; } // 回したページは扱わない
+      const node = page.node;
+      const env = { ...env0, k: 1, unit: 1.5, box: [x0, y0, x1, y1], toPage: (x, y) => [x - x0, y1 - y] };
+      const res0 = inherited(L, node, 'Resources');
+      const res = res0 instanceof L.PDFDict ? res0 : null;
+      out = { w: x1 - x0, h: y1 - y0, lines: [] };
+      const cref = node.get(L.PDFName.of('Contents'));
+      const contents = lookup(L, ctx, cref);
+      const bytes = contents ? contentBytes(L, ctx, contents) : null;
+      if (bytes && hasBytes(bytes, SIG)) {
+        const { lines, cut } = scanContent(bytes, res, env);
+        if (cut.length) {
+          const parts = [];
+          let at = 0;
+          for (const [s, e] of cut) { parts.push(bytes.subarray(at, s)); at = e; }
+          parts.push(bytes.subarray(at));
+          const nb = new Uint8Array(parts.reduce((a, p) => a + p.length, 0));
+          let o = 0;
+          for (const p of parts) { nb.set(p, o); o += p.length; }
+          node.set(L.PDFName.of('Contents'), ctx.register(ctx.flateStream(nb)));
+          // 古い内容ストリームは、ほかのページで使っていなければ消す(手書きのデータを PDF に残さない)
+          const olds = [cref, ...(contents instanceof L.PDFArray ? contents.asArray() : [])];
+          for (const r of olds) if (r instanceof L.PDFRef && uses.get(String(r)) === 1) drop.push(r);
+          out.lines.push(...lines);
+        }
       }
+      const annots = lookup(L, ctx, node.get(L.PDFName.of('Annots')));
+      const ink = scanInk(L, ctx, annots, env);
+      if (ink) {
+        out.lines.push(...ink.lines);
+        const aref = node.get(L.PDFName.of('Annots'));
+        if (aref instanceof L.PDFRef) ctx.assign(aref, ctx.obj(ink.keep));
+        else node.set(L.PDFName.of('Annots'), ctx.obj(ink.keep));
+        drop.push(...ink.drop);
+      }
+    } catch (e) {
+      // このページは読めなかった: 背景のまま(ほかのページは続ける)
+      // 内容ストリームを差し替えたあとで失敗したときは、抜き出した線は残す(背景から消えた線をなくさない)
+      console.warn('PDF のページから手書きを抜き出せませんでした', e);
     }
-    const annots = lookup(L, ctx, node.get(L.PDFName.of('Annots')));
-    const ink = scanInk(L, ctx, annots, env);
-    if (ink) {
-      out.lines.push(...ink.lines);
-      node.set(L.PDFName.of('Annots'), ctx.obj(ink.keep));
-    }
-    if (out.lines.length) any = true;
-    pages.push(out.lines.length ? out : null);
+    if (out && out.lines.length) any = true;
+    pages.push(out && out.lines.length ? out : null);
   }
   if (!any) return null;
+  for (const r of drop) ctx.delete(r);
   return { pages, data: await doc.save() };
 }

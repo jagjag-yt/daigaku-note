@@ -1,14 +1,14 @@
 // 手元の .goodnotes を取り込んで、PDF から抜き出した手書きの数を確かめる(npm test には入れない。手で動かす)。
-//   node test/gn-real-check.mjs <.goodnotes があるフォルダ> [書き出し先フォルダ]
+//   node scripts/gn-real-check.mjs <.goodnotes があるフォルダ> [書き出し先フォルダ]
 // 書き出し先を付けると、ノートごとに 背景の PDF(手書きを除いたもの)と、ページの線(JSON)を書き出す
 import { register } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
-register('./webdav-hooks.mjs', import.meta.url);
+register('../test/webdav-hooks.mjs', import.meta.url);
 globalThis.self = globalThis;
 (0, eval)(fs.readFileSync(new URL('../vendor/pdf-lib.min.js', import.meta.url), 'utf8'));
 const { importGoodnotes } = await import('../js/goodnotes.js?dev=real');
-const fake = await import('./fake-db.mjs?dev=real');
+const fake = await import('../test/fake-db.mjs?dev=real');
 const { Recorder } = await import('../js/model.js');
 
 const [dir, out] = process.argv.slice(2);

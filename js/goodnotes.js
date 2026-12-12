@@ -337,7 +337,7 @@ function strokeLine(raw) {
 // 太さが変わる線は、太さの比を筆圧として持たせる(model.js の widthAt: 太さ = width × (0.3 + 筆圧))
 function fillStroke(s, got, ox = 0, oy = 0) {
   const r2 = (x) => Math.round(x * 100) / 100;
-  const marker = s.tool === 'marker';
+  const marker = s.tool === 'marker' || s.tool === 'tape'; // 太さが一定の道具
   let maxW = got.width || 0, minW = Infinity;
   for (const q of got.line) if (q[2] > 0) { maxW = Math.max(maxW, q[2]); minW = Math.min(minW, q[2]); }
   if (minW === Infinity) minW = maxW;
@@ -357,18 +357,39 @@ function fillStroke(s, got, ox = 0, oy = 0) {
 // 用紙の PDF から抜き出した手書き(js/pdfink.js)を、ページの線として ops に足す。足した本数を返す。
 // pageW = かきためノートのページの幅(PDF は幅を合わせて描くので、同じ倍率を縦にも掛ける)。
 // notes/ の線と始点・終点・色が同じものは、同じ線が二重に入っているので足さない
-function addPdfInk(ops, noteId, pageId, ink, pageW, noteStrokes) {
+// z = 重ね順(画像などより下に置くとき -1)
+function addPdfInk(ops, noteId, pageId, ink, pageW, noteStrokes, z) {
   if (!ink || !ink.lines.length || !(ink.w > 0)) return 0;
   const k = pageW / ink.w;
   const near = (a, b) => Math.abs(a[0] - b[0]) < 2 && Math.abs(a[1] - b[1]) < 2;
-  const ends = noteStrokes.map((s) => ({ color: s.color, a: [s.pts[0], s.pts[1]], b: [s.pts[s.pts.length - 3], s.pts[s.pts.length - 2]] }));
+  const lenOf = (P, step) => { let l = 0; for (let i = step; i < P.length; i += step) l += Math.hypot(P[i] - P[i - step], P[i + 1] - P[i - step + 1]); return l; };
+  // notes/ の線を始点の位置で分けておく(1ページに数千本あっても速く探せるように)
+  const grid = new Map();
+  const cell = (x, y) => `${Math.floor(x / 4)},${Math.floor(y / 4)}`;
+  for (const s of noteStrokes) {
+    const e = { color: s.color, a: [s.pts[0], s.pts[1]], b: [s.pts[s.pts.length - 3], s.pts[s.pts.length - 2]], len: lenOf(s.pts, 3) };
+    const key = cell(e.a[0], e.a[1]);
+    if (!grid.has(key)) grid.set(key, []);
+    grid.get(key).push(e);
+  }
+  // 色・始点・終点・長さがほぼ同じなら、同じ線が二重に入っている
+  const dup = (color, a, b, len) => {
+    const cx = Math.floor(a[0] / 4), cy = Math.floor(a[1] / 4);
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) {
+      for (const e of grid.get(`${cx + dx},${cy + dy}`) || []) {
+        if (e.color === color && near(e.a, a) && near(e.b, b) && Math.abs(e.len - len) <= Math.max(2, len * 0.2)) return true;
+      }
+    }
+    return false;
+  };
   let n = 0;
   for (const it of ink.lines) {
     const w = it.width * k;
     const line = it.line.map(([x, y]) => [x * k, y * k, w]);
     const a = line[0], b = line[line.length - 1];
-    if (ends.some((e) => e.color === it.color && near(e.a, a) && near(e.b, b))) continue;
+    if (grid.size && dup(it.color, a, b, lenOf(line.flat(), 3))) continue;
     const s = { id: newId(), pageId, tool: it.marker ? 'marker' : 'pen', color: it.color, width: w, pr: false, pts: [], src: 'goodnotes' };
+    if (z !== undefined) s.z = z;
     fillStroke(s, { line, width: w });
     if (!s.pts.length) continue;
     ops.push({ n: noteId, t: 'stroke.add', p: { s } });
@@ -748,7 +769,9 @@ export async function importGoodnotes(file, recorder) {
       const col = one(m, 4) ? pb(one(m, 4)) : null;
       const [r, g, bb, a] = col ? [one(col, 1) ?? 0, one(col, 2) ?? 0, one(col, 3) ?? 0, one(col, 4) ?? 1] : [0, 0, 0, 1];
       const marker = a < 0.9;
-      const s = { id: newId(), pageId, tool: marker ? 'marker' : 'pen', color: toHex(r, g, bb), width: marker ? 12 : 1.6, pr: false, pts: [], src: 'goodnotes' };
+      // テープ(暗記用に答えを隠す帯): フィールド20 に {1:{}} が入る。ふつうのペンは空(実物で確かめた)
+      const tape = !marker && !!sub(m, 20)?.has(1);
+      const s = { id: newId(), pageId, tool: tape ? 'tape' : marker ? 'marker' : 'pen', color: toHex(r, g, bb), width: marker ? 12 : 1.6, pr: false, pts: [], src: 'goodnotes' };
       const blob = one(m, 2);
       let raw = null;
       if (blob instanceof Uint8Array && blob.length >= 4 && blob[0] === 0x62) { // 'bv41'
@@ -773,7 +796,9 @@ export async function importGoodnotes(file, recorder) {
       if (!s.pts.length) continue;
       noteStrokes.push(s);
     }
-    strokes += addPdfInk(ops, noteId, pageId, inkPage, paper.w, noteStrokes);
+    // PDF の手書きは用紙の一部だったので、画像・テキストボックスがあるページでは、それらより下(z = -1)に置く
+    const under = [...items.values()].some((it) => !head.get(it.id)?.del);
+    strokes += addPdfInk(ops, noteId, pageId, inkPage, paper.w, noteStrokes, under ? -1 : undefined);
     for (const s of noteStrokes) ops.push(later(noteId, 'stroke.add', { s }));
     strokes += noteStrokes.length;
   }

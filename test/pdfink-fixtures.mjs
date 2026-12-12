@@ -8,14 +8,14 @@ export const L = globalThis.PDFLib;
 const enc = new TextEncoder();
 
 // iPad の GoodNotes が書き出す形の PDF を作る(実物の内容ストリームと同じ並び)
-export async function gnPdf(content, { w = 455.04, h = 587.52, annots = null, rotate = 0 } = {}) {
+export async function gnPdf(content, { w = 455.04, h = 587.52, annots = null, rotate = 0, extra = {} } = {}) {
   const doc = await L.PDFDocument.create();
   const page = doc.addPage([w, h]);
   const ctx = doc.context;
   const icc = ctx.register(ctx.flateStream(new Uint8Array(16), { N: 3 }));
   page.node.set(L.PDFName.of('Resources'), ctx.obj({
     ColorSpace: { Cs1: [L.PDFName.of('ICCBased'), icc] },
-    ExtGState: { Gs1: { CA: 0.5 }, Gs2: { BM: L.PDFName.of('Multiply') }, Gs3: { CA: 0 } },
+    ExtGState: { Gs1: { CA: 0.5 }, Gs2: { BM: L.PDFName.of('Multiply') }, Gs3: { CA: 0 }, ...extra },
   }));
   page.node.set(L.PDFName.of('Contents'), ctx.register(ctx.flateStream(enc.encode(content))));
   if (annots) page.node.set(L.PDFName.of('Annots'), ctx.obj(annots.map((a) => ctx.register(ctx.obj(a)))));

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractInk, tokenize } from '../js/pdfink.js';
+import { extractInk, tokenize, mayHaveInk } from '../js/pdfink.js';
 import { L, gnPdf, INK, S } from './pdfink-fixtures.mjs';
 
 const enc = new TextEncoder();
@@ -75,4 +75,88 @@ test('回したページは扱わない', async () => {
 test('字句: 文字列・16進・埋め込み画像の中は演算子にしない', () => {
   const T = tokenize(enc.encode('(a S) (b\\) q Q) <4142> BI /W 1 ID \x00q S Q EI q'));
   assert.deepEqual(T.filter((t) => t.k === 'o').map((t) => t.v), ['BI', 'ID', 'EI', 'q']);
+});
+
+const ink1 = (m = `${S} 587.52`) => `q ${m} cm 100 100 m 120 100 l S Q`;
+
+test('投げ縄で動かした線(行列に移動が入る)も手書きにする', async () => {
+  const r = await extractInk(L, await gnPdf(`1 w 0 0 0 RG ${ink1('0.5454546 0 0 -0.5454546 6.023 569.451')}`));
+  const [l] = r.pages[0].lines;
+  assert.ok(Math.abs(l.line[0][0] - (6.023 + 100 * 72 / 132)) < 1e-3);
+  assert.ok(Math.abs(l.line[0][1] - (587.52 - 569.451 + 100 * 72 / 132)) < 1e-3);
+});
+
+test('外側の cm の中にある手書き: 座標と太さに外側の倍率も掛ける', async () => {
+  const r = await extractInk(L, await gnPdf(`q 2 0 0 2 0 -587.52 cm 1 w 0 0 0 RG ${ink1()} Q`));
+  const [l] = r.pages[0].lines;
+  assert.ok(Math.abs(l.width - 2 * 72 / 132) < 1e-3);
+  // (100,100) → cm で (54.5, 533) → 外側で (109, 478.6) → 上から 587.52-478.6
+  assert.ok(Math.abs(l.line[0][0] - 2 * 100 * 72 / 132) < 1e-3);
+  assert.ok(Math.abs(l.line[0][1] - (587.52 - (2 * (587.52 - 100 * 72 / 132) - 587.52))) < 1e-3);
+});
+
+test('切り抜きの中・破線・柔らかいマスクの線は背景に残す。ページ全体の切り抜きはかまわない', async () => {
+  assert.equal(await extractInk(L, await gnPdf(`q 0 0 10 10 re W n 0 0 0 RG ${ink1()} Q`)), null);
+  assert.equal(await extractInk(L, await gnPdf(`q [3 3] 0 d 0 0 0 RG ${ink1()} Q`)), null);
+  assert.ok(await extractInk(L, await gnPdf(`q 0 0 455.04 587.52 re W n 0 0 0 RG ${ink1()} Q`)));
+  assert.ok(await extractInk(L, await gnPdf(`q [] 0 d 0 0 0 RG ${ink1()} Q`)));
+});
+
+test('あとから不透明な塗りが重なる手書きは残す(重ならないもの・半透明の塗りはかまわない)', async () => {
+  const over = `0 0 0 RG ${ink1()} 1 1 1 rg 50 520 20 20 re f`; // (54.5, 587.52-54.5) の近く
+  assert.equal(await extractInk(L, await gnPdf(over)), null);
+  assert.ok(await extractInk(L, await gnPdf(`0 0 0 RG ${ink1()} 1 1 1 rg 300 10 20 20 re f`)));
+  assert.ok(await extractInk(L, await gnPdf(`0 0 0 RG ${ink1()} /Gs1 gs 1 1 1 rg 50 520 20 20 re f`.replace('/Gs1', '/Gs4'), { extra: { Gs4: { ca: 0.3 } } })));
+});
+
+test('CMYK・パターン・gs の LW', async () => {
+  let r = await extractInk(L, await gnPdf(`0 0 0 1 K ${ink1()}`));
+  assert.equal(r.pages[0].lines[0].color, '#000000');
+  assert.equal(await extractInk(L, await gnPdf(`/Pattern CS /P1 SCN ${ink1()}`)), null);
+  r = await extractInk(L, await gnPdf(`/Gs5 gs 0 0 0 RG ${ink1()}`, { extra: { Gs5: { LW: 11 } } }));
+  assert.ok(Math.abs(r.pages[0].lines[0].width - 6) < 1e-3);
+});
+
+test('手書きを除いた PDF に、元の内容ストリーム(手書きのデータ)を残さない', async () => {
+  const many = Array.from({ length: 300 }, (_, i) => `q ${S} 587.52 cm ${i} 10 m ${i + 3} 20 l S Q`).join('\n');
+  const src = await gnPdf(`q 0.9 g 0 0 10 10 re f Q 0 0 0 RG ${many}`);
+  const r = await extractInk(L, src);
+  assert.equal(r.pages[0].lines.length, 300);
+  assert.ok(r.data.length < src.length, `${r.data.length} < ${src.length}`);
+  const doc = await L.PDFDocument.load(r.data);
+  for (const [, obj] of doc.context.enumerateIndirectObjects()) {
+    if (obj instanceof L.PDFRawStream) assert.ok(!/ S Q/.test(new TextDecoder('latin1').decode(L.decodePDFRawStream(obj).decode())));
+  }
+});
+
+test('Contents が配列・Resources を親から受け継ぐ・CropBox の原点が 0 でない', async () => {
+  const doc = await L.PDFDocument.create();
+  const page = doc.addPage([500, 700]);
+  const ctx = doc.context;
+  page.setCropBox(50, 100, 400, 500);
+  page.node.delete(L.PDFName.of('Resources'));
+  ctx.lookup(page.node.get(L.PDFName.of('Parent'))).set(L.PDFName.of('Resources'), ctx.obj({ ExtGState: { M: { BM: L.PDFName.of('Multiply') } } }));
+  const a = ctx.register(ctx.flateStream(enc.encode('1 0 0 RG /M gs')));
+  const b = ctx.register(ctx.flateStream(enc.encode(`q ${S} 700 cm 200 200 m 210 200 l S Q`)));
+  page.node.set(L.PDFName.of('Contents'), ctx.obj([a, b]));
+  const r = await extractInk(L, await doc.save());
+  const p = r.pages[0];
+  assert.equal(p.w, 400);
+  const [l] = p.lines;
+  assert.equal(l.marker, true);
+  assert.equal(l.color, '#ff0000');
+  // PDF の (109.1, 590.9) → 見える範囲(x 50〜450, y 100〜600)の左上から (59.1, 9.1)
+  assert.ok(Math.abs(l.line[0][0] - (200 * 72 / 132 - 50)) < 1e-3);
+  assert.ok(Math.abs(l.line[0][1] - (600 - (700 - 200 * 72 / 132))) < 1e-3);
+});
+
+test('埋め込み画像やコメントの中の「S Q」は手書きと間違えない', async () => {
+  const c = `% q ${S} 587.52 cm 1 1 m 2 2 l S Q\nBI /W 1 /H 1 /BPC 8 /CS /G ID \x01 q S Q EI\n0 0 0 RG ${ink1()}`;
+  const r = await extractInk(L, await gnPdf(c));
+  assert.equal(r.pages[0].lines.length, 1);
+});
+
+test('手書きのない PDF は pdf-lib で読まずに終える', async () => {
+  assert.equal(await mayHaveInk(await gnPdf('0 0 m 10 10 l S')), false);
+  assert.equal(await mayHaveInk(await gnPdf(ink1())), true);
 });
