@@ -242,3 +242,31 @@ test('取り込み: 用紙の PDF が見つからないページの数は、ペ�
   assert.equal(r.pages, 2);
   assert.equal(r.lostPages, 2);
 });
+
+// ---------- 用紙の PDF に焼き付いた手書き(js/pdfink.js) ----------
+test('取り込み: 用紙の PDF に焼き付いた手書きを線にして、背景の PDF からは取り除く', async () => {
+  const { gnPdf, INK } = await import('./pdfink-fixtures.mjs');
+  const pdf = await gnPdf(INK);
+  const { r, page } = await importZip([['index.events.pb', events()], ['attachments/' + ATT, pdf]]);
+  assert.equal(r.strokes, 3);
+  assert.equal(page.bg.type, 'pdf');
+  const { allOps } = await fakeDb();
+  const ss = (await allOps()).filter((o) => o.n === r.noteId && o.t === 'stroke.add').map((o) => o.p.s);
+  assert.deepEqual(ss.map((s) => s.tool), ['pen', 'pen', 'marker']);
+  const k = 600 / 455.04; // ページの幅(用紙 600)÷ PDF の幅
+  assert.ok(Math.abs(ss[0].pts[0] - 100 * 72 / 132 * k) < 0.01);
+  assert.ok(Math.abs(ss[0].width - 1.818898 * 72 / 132 * k) < 0.01);
+  assert.equal(ss[2].color, '#00ffff');
+});
+
+test('PDF の手書きと同じ線が notes/ にもあれば、二重に足さない', () => {
+  const { addPdfInk } = _test;
+  const ops = [];
+  const ink = { w: 100, lines: [
+    { line: [[10, 10], [20, 20]], color: '#000000', width: 1, marker: false },
+    { line: [[50, 50], [60, 60]], color: '#000000', width: 1, marker: false },
+  ] };
+  const note = { color: '#000000', pts: [10.5, 10.5, 0.5, 19.5, 20.5, 0.5] };
+  assert.equal(addPdfInk(ops, 'n', 'p', ink, 100, [note]), 1);
+  assert.equal(ops[0].p.s.pts[0], 50);
+});
