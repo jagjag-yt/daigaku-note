@@ -4238,20 +4238,20 @@ function scribblePlan(a) {
     const small = Math.max(b.x1 - b.x0, b.y1 - b.y0) - 3 * sd.width <= sd.width * 2 + 1;
     // 線に沿ってこする(交わらない)ときは、ペン先の中心が線のインクの上(細い線でも画面上で 1.2px 以内)を通ったかで見る
     const rOn = Math.max(0, 1.2 / k - sd.width / 2);
-    const along = [];
+    const along = [], crossHere = new Set();
     runs.forEach((parts, j) => {
       for (const Q of parts) {
         // 交わったか。点(「・」)のような小さな線は交わりにくいので、真ん中が上を通ったかで見る
-        if (small ? Q.some((_, i) => i % 3 === 0 && strokeHit(st, Q[i], Q[i + 1], half)) : SC.crosses(Q, sd.pts, st.off[0], st.off[1])) { crossed.add(j); return; }
+        if (small ? Q.some((_, i) => i % 3 === 0 && strokeHit(st, Q[i], Q[i + 1], half)) : SC.crosses(Q, sd.pts, st.off[0], st.off[1])) { crossed.add(j); crossHere.add(j); return; }
       }
       // 沿ってこすった: 往復の真ん中の6割以上が線の上
       let on = 0, all = 0;
       for (const Q of parts) for (let i = 0; i < Q.length; i += 3) { all++; if (strokeHit(st, Q[i], Q[i + 1], rOn)) on++; }
       if (all >= 3 && on >= all * 0.6) along.push(j);
     });
-    // 沿ってこするのは、往復の半分以上がその線の上を通ったときだけ数える
+    // 沿ってこするのは、往復の半分以上がその線の上を通った(沿った・交わった)ときだけ数える
     // (太い枠の中を塗るとき、最初と最後の往復だけが枠の辺に沿うのでは消さない)
-    if (along.length >= Math.max(2, runs.length / 2)) for (const j of along) crossed.add(j);
+    if (along.length >= 2 && along.length + crossHere.size >= runs.length / 2) for (const j of along) crossed.add(j);
   }
   // 2本以上の往復で交わった・重なったときだけ消す
   return cut.size && crossed.size >= 2 ? cut : null;
