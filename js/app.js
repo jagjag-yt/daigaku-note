@@ -18,6 +18,7 @@ import { icon, fillIcons, openPopover, closePopover, menu, retargetPopover, popo
 import * as native from './native.js';
 import * as TF from './transform.js';
 import * as ER from './erase.js';
+import * as SC from './scribble.js';
 import { SHAPES, shapePts, tooSmall } from './shapes.js';
 
 const $ = (s) => document.querySelector(s);
@@ -54,7 +55,7 @@ const PEN_NIBS = {
 };
 const PEN_DEFAULTS = { nib: 'fountain', sens: 50, stab: 0, dash: '', shape: '' }; // shape: ドラッグで描く図形(空ならふつうに書く)
 
-const APP_VERSION = 'v65'; // sw.js の VERSION と合わせる
+const APP_VERSION = 'v66'; // sw.js の VERSION と合わせる
 const MAX_TABS = 12; // 開いておけるタブの数
 const DEFAULT_HIDDEN = ['laser']; // 最初は隠しておく道具(設定やその他のメニューから使う)
 
@@ -85,6 +86,7 @@ const S = {
   penSeen: false, // この端末でペンを使ったことがあるか(auto のとき使う)
   shapes: false, // 図形補正(既定はオフ)
   pressure: true, // ペンの筆圧で線の太さを変える
+  scribble: true, // ペンでごしごし往復すると、その下の線を消す
   undo: [],
   redo: [],
   views: new Map(), // pageId -> view
@@ -134,6 +136,7 @@ async function init() {
   // その値は読まず、v19 以降に自分でオンにしたとき(shapeSnap)だけオンにする
   if (prefs.shapeSnap === true) S.shapes = true;
   if (prefs.pressure === false) S.pressure = false;
+  if (prefs.scribble === false) S.scribble = false;
   if (prefs.pen) S.pen = prefs.pen;
   S.pen = { ...PEN_DEFAULTS, ...S.pen };
   if (!PEN_NIBS[S.pen.nib]) S.pen.nib = 'fountain';
@@ -247,7 +250,7 @@ async function init() {
 }
 
 function savePrefs() {
-  db.setMeta('prefs', { finger: S.finger, penSeen: S.penSeen, shapeSnap: S.shapes, pressure: S.pressure, pen: S.pen, marker: S.marker, slots: S.slots, sidebar: S.sidebar, eraser: S.eraser, tool: S.tool, lib: { sort: S.lib.sort, view: S.lib.view }, nn: S.nn, theme: S.theme, hs: S.hs, tb: S.tb, tabs: S.tabs, ro: [...S.ro], lockHash: S.lockHash, tape: S.tape, markerMode: S.markerMode, straight: S.straight, lasso: S.lasso, palettes: S.palettes, colorHist: S.colorHist, text: S.text, sticky: S.sticky });
+  db.setMeta('prefs', { finger: S.finger, penSeen: S.penSeen, shapeSnap: S.shapes, pressure: S.pressure, scribble: S.scribble, pen: S.pen, marker: S.marker, slots: S.slots, sidebar: S.sidebar, eraser: S.eraser, tool: S.tool, lib: { sort: S.lib.sort, view: S.lib.view }, nn: S.nn, theme: S.theme, hs: S.hs, tb: S.tb, tabs: S.tabs, ro: [...S.ro], lockHash: S.lockHash, tape: S.tape, markerMode: S.markerMode, straight: S.straight, lasso: S.lasso, palettes: S.palettes, colorHist: S.colorHist, text: S.text, sticky: S.sticky });
 }
 
 function route() {
@@ -1957,6 +1960,7 @@ function openSettings() {
     '自動: ペンを使うまでは指で書き、ペンを使ったらペンだけで書く。指で書くときは、2本の指でスクロール・拡大する。投げ縄は、投げ縄の設定の「指でも囲む」がオンなら1本の指でも囲める' + (S.penSeen ? '。この端末ではペンを使ったので、自動では今はペンだけで書く' : ''));
   toggle('筆圧で太さを変える', 'ペンで書いたときだけ', () => S.pressure, (v) => { S.pressure = v; }, 'set-pressure');
   toggle('図形補正', '書き終えると、まっすぐな線や図形に直す。ペンを止めると、離す前に確かめられる', () => S.shapes, (v) => { S.shapes = v; refreshToolbar(); }, 'set-shapes');
+  toggle('こすって消す', 'ペンで線の上を素早く何度も往復すると、その下の線が消える', () => S.scribble, (v) => { S.scribble = v; }, 'set-scribble');
   toggle('消したら前の道具に戻す', '消しゴムで1回消したら、その前に使っていた道具に戻る', () => S.eraser.back, (v) => { S.eraser.back = v; }, 'set-eraser-back');
   section('ツールバー');
   choice('置く場所', 'tbpos', [['top', '上'], ['bottom', '下']], S.tb.pos, (v) => { S.tb.pos = v; savePrefs(); applyToolbarLayout(); });
@@ -3718,7 +3722,7 @@ function onDown(e) {
     }
     // ならす強さ: 指・マウスは画面上で約 2.5px 分、ペンは弱め。拡大して書くほど小さくして、小さな字の形を崩さない
     d.sm = smoothStrength(S.zoom, e.pointerType === 'pen' && penFracSeen);
-    active = { id: e.pointerId, v, kind: 'draw', pen: e.pointerType === 'pen', d, lastMove: performance.now(), ruler: rulerEdgeNear(e) };
+    active = { id: e.pointerId, v, kind: 'draw', pen: e.pointerType === 'pen', d, lastMove: performance.now(), t0: performance.now(), ruler: rulerEdgeNear(e) };
     // 前の線の force を書き始めに使わない(touchend が届かなかったときの念のため)。
     // 直前(50ms 以内)の値は、この線の touchstart が先に届いたものなので残す
     if (active.pen && performance.now() - penForce.t > 50) penForce.t = 0;
@@ -4177,6 +4181,8 @@ async function finishStroke(a) {
     const lx = d.pts[d.pts.length - 3], ly = d.pts[d.pts.length - 2];
     if (Math.hypot(a.raw[0] - lx, a.raw[1] - ly) > 0.3) d.pts.push(Math.round(a.raw[0] * 100) / 100, Math.round(a.raw[1] * 100) / 100, d.pts[d.pts.length - 1]);
   }
+  // ペンでごしごし往復した: 下の線を消して、ごしごしの線は残さない
+  if (S.scribble && d.tool === 'pen' && !a.shaped && !a.ruler && !d.shape && (await scribbleErase(a))) return;
   // 図形補正がオンなら、ペンを離したときにも図形に整える(止めて整えたものはそのまま)。
   // 小さな線(画面上で 30px 未満。ふつうの大きさの字)は、止めたときだけ整える
   if (S.shapes && !a.shaped && d.pts.length && strokeScreenSize(d) >= 30) {
@@ -4192,6 +4198,38 @@ async function finishStroke(a) {
   appendStroke(a.v, d.id);
   paintLive(a.v, '');
   await saving;
+}
+
+// ペンでごしごし往復した線(js/scribble.js)なら、その範囲にある線を消す。消したら true。
+// ごしごしでも、下に線がなければ false(ふつうの線として残す)
+async function scribbleErase(a) {
+  const d = a.d, P = d.pts;
+  // 画面上の px ÷ ページの単位(拡大ウインドウで書いたときは、そこでの見え方の倍率)
+  const pad = a.zw && S.zw && $('#zoom-win .zw-pad');
+  const k = pad ? pad.clientWidth / S.zw.w : S.zoom;
+  if (!SC.isScribble(P, k, a.t0 ? performance.now() - a.t0 : NaN)) return false;
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (let i = 0; i < P.length; i += 3) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); y0 = Math.min(y0, P[i + 1]); y1 = Math.max(y1, P[i + 1]); }
+  const H = SC.hull(P), half = d.width / 2, step = Math.max(0.5, 2 / k);
+  const cut = new Map();
+  let touched = false;
+  for (const st of strokesOf(S.note, a.v.pg.id)) {
+    if (!erasable(st.data)) continue;
+    const sd = styleOf(st), m = half + sd.width / 2, b = st.bbox;
+    if (b.x1 + st.off[0] < x0 - m || b.x0 + st.off[0] > x1 + m || b.y1 + st.off[1] < y0 - m || b.y0 + st.off[1] > y1 + m) continue;
+    const base = new Array(sd.pts.length);
+    for (let i = 0; i < base.length; i += 3) { base[i] = sd.pts[i] + st.off[0]; base[i + 1] = sd.pts[i + 1] + st.off[1]; base[i + 2] = sd.pts[i + 2]; }
+    const pieces = SC.scribbleCut(ER.densify(base, step), H, m);
+    if (!pieces) continue;
+    cut.set(st.id, { d: sd, pieces, cut: true });
+    // ごしごしの線が、本当に線の上を通ったか(範囲の中にあるだけの線は、ほかに通った線があるときだけ消す)
+    if (!touched) for (let i = 0; i < P.length && !touched; i += 3) touched = strokeHit(st, P[i], P[i + 1], half);
+  }
+  if (!cut.size || !touched) return false;
+  await finishPartialErase({ v: a.v, cut });
+  const entry = S.undo[S.undo.length - 1];
+  toast('こすった所の線を消しました', 4000, { label: '元に戻す', run: () => { if (S.undo[S.undo.length - 1] === entry) undo(); } });
+  return true;
 }
 
 // なぞった所だけ消したのを確定する: 当たった線を消し、残ったかけらを新しい線として足す
