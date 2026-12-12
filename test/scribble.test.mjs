@@ -107,8 +107,19 @@ test('往復の真ん中の点と、線の交わり', () => {
   const P = inPlace(7, 40, 100, 100);
   const mids = scribbleInfo(P, 1, 700);
   assert.equal(mids.length, 7);
-  // 真ん中あたり(x 106〜134)の点だけ
-  for (const run of mids) for (const i of run) assert.ok(P[i * 3] > 105 && P[i * 3] < 135);
+  // 真ん中あたり(x 106〜134)だけ。帯の境目まで線がつながっている
+  for (const parts of mids) {
+    assert.equal(parts.length, 1);
+    const xs = parts[0].filter((_, i) => i % 3 === 0);
+    assert.ok(Math.min(...xs) > 105 && Math.max(...xs) < 135);
+    assert.ok(Math.max(...xs) - Math.min(...xs) > 26);
+  }
+  // 点がまばらでも(1往復に3点)、帯の中の線が取れる
+  const sparse = [];
+  for (let i = 0; i <= 7; i++) for (let k = 0; k < 3; k++) sparse.push(100 + (i % 2 ? 40 - k * 20 : k * 20), 100 + i * 2, 0.5);
+  sparse.push(100, 116, 0.5);
+  const sm = scribbleInfo(sparse, 1, 500);
+  assert.ok(sm && sm.slice(1, -1).every((parts) => parts.length >= 1));
   // 交わる・かすめるだけ
   assert.equal(crosses([0, 0, 0.5, 10, 10, 0.5], [0, 10, 0.5, 10, 0, 0.5], 0, 0), true);
   assert.equal(crosses([0, 0, 0.5, 10, 0, 0.5], [0, 1, 0.5, 10, 1, 0.5], 0, 0), false);

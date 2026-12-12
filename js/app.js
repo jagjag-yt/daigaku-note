@@ -4217,20 +4217,8 @@ function scribblePlan(a) {
   for (let i = 0; i < P.length; i += 3) { x0 = Math.min(x0, P[i]); x1 = Math.max(x1, P[i]); y0 = Math.min(y0, P[i + 1]); y1 = Math.max(y1, P[i + 1]); }
   const H = SC.hull(P), half = d.width / 2, step = Math.max(0.5, 2 / k);
   // 往復ごとの真ん中あたりの線(点の間も当たりを調べる。速く動かすと点がまばらになる)
-  const runs = mids.map((run) => {
-    const q = [];
-    for (let j = 0; j < run.length; j++) {
-      // 続いている点だけをつなぐ
-      if (j && run[j] !== run[j - 1] + 1) q.push(null);
-      q.push(P[run[j] * 3], P[run[j] * 3 + 1], P[run[j] * 3 + 2]);
-    }
-    const parts = [];
-    let cur = [];
-    for (const v of q) { if (v === null) { parts.push(cur); cur = []; } else cur.push(v); }
-    parts.push(cur);
-    return parts.filter((x) => x.length).map((x) => ER.densify(x, step));
-  });
-  const crossed = new Set(); // ペンの線を真ん中で横切った往復の番号
+  const runs = mids.map((parts) => parts.map((q) => ER.densify(q, step)));
+  const crossed = new Set(); // 真ん中でペンの線と交わった・重なった往復の番号
   const cut = new Map();
   for (const st of strokesOf(S.note, a.v.pg.id)) {
     if (isItem(st.data)) continue;
@@ -4246,16 +4234,22 @@ function scribblePlan(a) {
     cut.set(st.id, { d: sd, pieces, cut: true });
     // ごしごしの線が、往復の真ん中でペンの線と交わったか(蛍光ペンの帯の上に字を書いただけ・図形の中を塗っただけのときは消さない)
     if (sd.tool !== 'pen') continue;
-    const small = Math.max(b.x1 - b.x0, b.y1 - b.y0) <= sd.width * 2 + 1;
+    // bbox は太さの 1.5 倍ずつ広げてある(js/model.js bboxOf)ので、それを除いた大きさで見る
+    const small = Math.max(b.x1 - b.x0, b.y1 - b.y0) - 3 * sd.width <= sd.width * 2 + 1;
     runs.forEach((parts, j) => {
       if (crossed.has(j)) return;
       for (const Q of parts) {
         // 交わったか。点(「・」)のような小さな線は交わりにくいので、真ん中が上を通ったかで見る
         if (small ? Q.some((_, i) => i % 3 === 0 && strokeHit(st, Q[i], Q[i + 1], half)) : SC.crosses(Q, sd.pts, st.off[0], st.off[1])) { crossed.add(j); return; }
+        // 線に沿ってこすった(交わらない): 往復の真ん中の6割以上で、ペン先の中心が線のインクの上を通ったか
+        // (図形の中を塗るときに縁の近くを通るくらいでは数えない)
+        let on = 0, all = 0;
+        for (let i = 0; i < Q.length; i += 3) { all++; if (strokeHit(st, Q[i], Q[i + 1], 0)) on++; }
+        if (all >= 3 && on >= all * 0.6) { crossed.add(j); return; }
       }
     });
   }
-  // 2本以上の往復で横切ったときだけ消す
+  // 2本以上の往復で交わった・重なったときだけ消す
   return cut.size && crossed.size >= 2 ? cut : null;
 }
 // ごしごしで消すのを確定する(元に戻す記録は、待たずにその場で積む)

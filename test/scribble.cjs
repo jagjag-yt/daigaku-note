@@ -69,6 +69,16 @@ const { chromium } = require('playwright');
   const fill = []; for (let i = 0; i <= 8; i++) { const y = 489 + i * 2.7, h = Math.sqrt(Math.max(0, 14 * 14 - (y - 500) ** 2)); const xa = i % 2 ? 300 + h : 300 - h, xb = i % 2 ? 300 - h : 300 + h; for (let k = 0; k <= 6; k++) fill.push([xa + ((xb - xa) * k) / 6, y]); }
   await stroke(fill, 6); await page.waitForTimeout(400);
   res.fill = (await alive()).length - n5;
+  // 9. 線に沿ってこする(往復が線と交わらない)・点「・」をこする: 消える
+  await stroke(line(0, 60, 700)); await page.waitForTimeout(200);
+  const n6 = (await alive()).length;
+  const along = []; for (let i = 0; i <= 8; i++) { const xa = i % 2 ? 65 : -5, xb = i % 2 ? -5 : 65; for (let k = 0; k <= 8; k++) along.push([xa + ((xb - xa) * k) / 8, 700 + (i % 3) * 0.6 - 0.6]); }
+  await stroke(along, 6); await page.waitForTimeout(400);
+  res.along = (await alive()).length - n6;
+  await stroke([[300, 700], [301, 700]]); await page.waitForTimeout(200);
+  const n7 = (await alive()).length;
+  await stroke(scrub(285, 30, 694, 8), 6); await page.waitForTimeout(400);
+  res.dot = (await alive()).length - n7;
   // 7. 入力が取り消された(pointercancel)直後に「元に戻す」: その線が戻る(前の線ではなく)
   const n4 = (await alive()).length;
   await stroke(line(0, 60, 600), 8, 'pointercancel');
@@ -85,7 +95,7 @@ const { chromium } = require('playwright');
   await stroke(scrub(-5, 50, 394, 8), 6); await page.waitForTimeout(400);
   res.offAdded = (await alive()).length - n2;
   console.log(JSON.stringify(res), errs);
-  const ok = res.before === 2 && res.after === 1 && res.undone === 2 && res.kept[0] > 150 && /消しました/.test(res.toast || '') && res.emptyKept === 1 && res.slowAdded === 1 && res.setting === 'true' && res.settingOff === 'false' && res.offAdded === 1 && res.onMarker === 1 && res.cancelUndo === 0 && res.fill === 1 && !errs.length;
+  const ok = res.before === 2 && res.after === 1 && res.undone === 2 && res.kept[0] > 150 && /消しました/.test(res.toast || '') && res.emptyKept === 1 && res.slowAdded === 1 && res.setting === 'true' && res.settingOff === 'false' && res.offAdded === 1 && res.onMarker === 1 && res.cancelUndo === 0 && res.fill === 1 && res.along === -1 && res.dot === -1 && !errs.length;
   await b.close();
   if (!ok) { console.error('NG'); process.exit(1); }
   console.log('OK');

@@ -57,7 +57,7 @@ export function isScribble(pts, k, ms) {
   return !!scribbleInfo(pts, k, ms);
 }
 
-// ごしごしなら、それぞれの往復の「真ん中あたり」(折り返しの近くを除いた所)の点の番号の並び [[i, i+1, …], …] を返す。
+// ごしごしなら、それぞれの往復の「真ん中あたり」(折り返しの近くを除いた所)の線の並びを返す(往復ごとに [[x, y, p, …], …])。
 // ごしごしでなければ null。消すのは、往復の真ん中でペンの線を横切ったときだけにする(app.js)。
 // 図形の中を塗りつぶす・網かけするときは、折り返しの所で外の線に触れるだけなので、それでは消さない
 export function scribbleInfo(pts, k, ms) {
@@ -69,14 +69,31 @@ export function scribbleInfo(pts, k, ms) {
   return alongAxis(pts, ux, uy, mx, my, k, ms, len) || alongAxis(pts, -uy, ux, mx, my, k, ms, len);
 }
 
-// 往復ごとに、折り返しの近く(往復の幅の両端 15%)を除いた点の番号
-function middles(s, ext) {
+// 往復ごとに、折り返しの近く(往復の幅の両端 15%)を除いた線 [[x, y, p, …], …](帯の境目は点の間を切って求める。
+// 速く書くと点がまばらで、帯の中に点が1つもないこともあるので)
+function middles(pts, s, ext) {
   const out = [], idx = ext.idx;
   for (let j = 1; j < ext.length; j++) {
-    const lo = Math.min(ext[j - 1], ext[j]), hi = Math.max(ext[j - 1], ext[j]), m = (hi - lo) * 0.15;
-    const run = [];
-    for (let i = idx[j - 1]; i <= idx[j]; i++) if (s[i] > lo + m && s[i] < hi - m) run.push(i);
-    out.push(run);
+    const lo0 = Math.min(ext[j - 1], ext[j]), hi0 = Math.max(ext[j - 1], ext[j]), m = (hi0 - lo0) * 0.15;
+    const lo = lo0 + m, hi = hi0 - m;
+    const parts = [];
+    let cur = [];
+    const at = (i, t) => { const a = i * 3, b = a + 3; return [pts[a] + (pts[b] - pts[a]) * t, pts[a + 1] + (pts[b + 1] - pts[a + 1]) * t, pts[a + 2] + (pts[b + 2] - pts[a + 2]) * t]; };
+    for (let i = idx[j - 1]; i < idx[j]; i++) {
+      // 点 i から i+1 の間のうち、帯 [lo, hi] に入る範囲 [t0, t1]
+      const a = s[i], b = s[i + 1];
+      let t0 = 0, t1 = 1;
+      if (a === b) { if (a < lo || a > hi) t1 = -1; } else {
+        const u = (lo - a) / (b - a), v = (hi - a) / (b - a);
+        t0 = Math.max(0, Math.min(u, v)); t1 = Math.min(1, Math.max(u, v));
+      }
+      if (t1 < t0) { if (cur.length) { parts.push(cur); cur = []; } continue; }
+      if (!cur.length || t0 > 0) { if (cur.length) { parts.push(cur); cur = []; } cur.push(...at(i, t0)); }
+      cur.push(...at(i, t1));
+      if (t1 < 1) { parts.push(cur); cur = []; }
+    }
+    if (cur.length) parts.push(cur);
+    out.push(parts.filter((q) => q.length >= 6));
   }
   return out;
 }
@@ -116,7 +133,7 @@ function alongAxis(pts, ux, uy, mx, my, k, ms, len) {
   // 同じ向きにくるくる回る線(字を何重にも丸で囲む・「ℓℓℓ」)は、ごしごしではない。
   // ごしごしは折り返すたびに左回り・右回りが入れ替わるので、回った角度を足し合わせると 0 に近い
   if (winding(pts, amp * 0.15) >= Math.max(1.5, sweeps.length * 0.12)) return null;
-  return middles(s, ext);
+  return middles(pts, s, ext);
 }
 
 // 線が同じ向きに何周回ったか(左回り・右回りを打ち消し合ったあとの周の数)。点は step ごとに取り直して手の揺れを除く。
