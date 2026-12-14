@@ -1,6 +1,8 @@
 # ストアに出すアプリを作る(手順は docs/ストア公開.md)。
 #   android: Google Play に上げる .aab(署名つき)を作り、Artifacts に残す。Play Console へは手で上げる
 #   ios:     App Store Connect に上げる(TestFlight に届く)。そこから審査に出す
+#            「審査にも出す」を選ぶと、上げたビルドの処理を待って、バージョンを作り・新機能を書き・審査に出す
+#            (scripts/asc-submit.mjs。リリースは手動のまま。通ってもストアに出すのは App Store Connect で手で)
 #
 # 署名して上げるのは、Actions の画面から手で走らせたとき(workflow_dispatch)だけ。
 # このファイルやアプリの設定を変えた push では、署名なしで「作れるか」だけを確かめる(ストアには何も送らない)。
@@ -21,6 +23,14 @@ on:
         type: choice
         options: [両方, Android だけ, iOS だけ]
         default: 両方
+      submit:
+        description: 'iOS を審査にも出す(リリースは手動のまま)'
+        type: boolean
+        default: false
+      whats_new:
+        description: '「このバージョンの新機能」(審査にも出すとき。改行は \n と書いてもよい)'
+        required: false
+        default: ''
   push:
     branches-ignore: [gh-pages]
     paths:
@@ -50,6 +60,9 @@ jobs:
       - name: バージョンの形を確かめる
         run: |
           [[ "$VERSION_NAME" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]] || { echo "::error::バージョンは 1.0 や 1.0.1 の形で入れてください(今は $VERSION_NAME)"; exit 1; }
+      - name: 「審査にも出す」は iOS だけに効く
+        if: github.event_name == 'workflow_dispatch' && inputs.submit && inputs.platforms == 'Android だけ'
+        run: echo "::warning::「審査にも出す」は iOS だけに効きます。Android の .aab は Play Console に手で上げてください"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -109,7 +122,8 @@ jobs:
   ios:
     if: github.event_name != 'workflow_dispatch' || inputs.platforms != 'Android だけ'
     runs-on: macos-latest
-    timeout-minutes: 60
+    # 審査にも出すときは、Apple がビルドを処理し終えるのを待つ(ふつう 10〜30 分、長くて 75 分で止める)ので長めにする
+    timeout-minutes: ${{ inputs.submit && 150 || 60 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -121,6 +135,16 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      # ビルドの番号を使ってしまう前に、新機能の文と、審査に出せる状態か(審査中のバージョンがないかなど)を確かめる
+      - name: 審査にも出すときは、出せるかを先に確かめる
+        if: github.event_name == 'workflow_dispatch' && inputs.submit
+        env:
+          KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          WHATS_NEW: ${{ inputs.whats_new }}
+          PREFLIGHT: '1'
+        run: node scripts/asc-submit.mjs
       - name: いちばん新しい正式版の Xcode を使う(Capacitor 8 は Xcode 26 以上が要る)
         run: |
           x=$(ls -d /Applications/Xcode_*.app | grep -Eiv 'beta|release_candidate|_rc' | sort -V | tail -1)
@@ -192,6 +216,14 @@ jobs:
             -exportPath build/export "${auth[@]}" > build-export.log 2>&1 || { grep -E 'error:|EXPORT FAILED' build-export.log | head -n 40; echo "::error::App Store Connect に上げられませんでした"; exit 1; }
           rm -f "$key"
           echo "App Store Connect に上げました: バージョン $VERSION_NAME(ビルド $BUILD_NUMBER)。数十分で TestFlight に出ます" >> "$GITHUB_STEP_SUMMARY"
+      - name: 審査に出す(処理が終わるのを待ってから)
+        if: env.RELEASE == 'true' && inputs.submit
+        env:
+          KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
+          ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
+          KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
+          WHATS_NEW: ${{ inputs.whats_new }}
+        run: node scripts/asc-submit.mjs
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
