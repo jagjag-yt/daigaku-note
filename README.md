@@ -105,7 +105,11 @@ Android Studio なしで APK を入れる方法(GitHub Actions が作る)を書�
 
 ## GoodNotes からの取り込み
 
-一覧の「GoodNotesから取り込む」で `.goodnotes` を選ぶ(複数可)。
+本棚の「GoodNotes から取り込む」で `.goodnotes` を選ぶ(複数可)。
+ファイルアプリ・Google ドライブ・LINE などで `.goodnotes` を開くときに出るアプリの候補から「かきため」を選んでも取り込める
+(iOS は `ios/App/App/Info.plist` の `CFBundleDocumentTypes`、Android は `AndroidManifest.xml` の `intent-filter`、
+パソコンの Chrome・Edge にインストールしたブラウザ版は `manifest.webmanifest` の `file_handlers`。受け取りは `js/native.js` の `onOpenFile`)。
+ログインのページを出しているときに開いたファイルは、ログインのあとで取り込む(ログインの前にアプリを閉じると取り込まれないので、もう一度開く)。
 GoodNotes の形式は公開されていないため、実物を調べて分かった範囲で読んでいる。
 
 - 取り込めるもの:ノートの名前、ページの順番と大きさ、手書きの線(色・太さ・筆圧による太さの変化)、半透明の線(蛍光ペンとして)、鉛筆(筆圧つきのペンとして)、

@@ -221,6 +221,60 @@ export function onBackButton(back) {
   });
 }
 
+// ---- アプリの住所・ファイルで開かれたとき -------------------------------------------
+// appUrlOpen は、聞いている人がいないあいだに来たものを取っておき、最初に聞き始めた1人にだけ渡す。
+// ログイン(onAppUrl)とファイル(onOpenFile)のどちらが先に聞き始めても両方に届くよう、聞くのはここの1つだけにし、
+// それまでに来た住所は、あとから聞き始めた人にも渡す(それぞれが自分の住所かどうかで絞る)
+const urlFns = [];
+const urlSeen = [];
+function listenUrls(fn) {
+  if (!urlFns.length) plugin('App')?.addListener('appUrlOpen', (e) => {
+    if (!e?.url) return;
+    urlSeen.push(e.url);
+    for (const f of urlFns) f(e.url);
+  });
+  urlFns.push(fn);
+  for (const url of urlSeen) fn(url);
+}
+
+// ---- ほかのアプリから開かれたファイル(.goodnotes) ----------------------------------
+// ファイルアプリ・Google ドライブ・LINE などの「このアプリで開く」で選ばれたとき、ファイルの住所が届く。
+//   iOS:     Info.plist の CFBundleDocumentTypes。OS がファイルを Documents/Inbox に写し、file:// の住所で届く。
+//            アプリが閉じていたときも、聞き始めたときに届く(appUrlOpen は受け取られるまで取っておかれる)
+//   Android: AndroidManifest.xml の intent-filter。content:// の住所で届く。共有(送る)で渡されたものも、
+//            MainActivity.java が「開く」の形に直すので同じ道を通る。アプリが閉じていたときも、Capacitor が起動の intent を
+//            appUrlOpen として取っておいて渡す(BridgeActivity.load)。getLaunchUrl でも読むと二重に取り込むので読まない
+// どちらも Capacitor の convertFileSrc で、画面から fetch で読める住所に直せる。
+const isFileUrl = (url) => /^(file|content):\/\//i.test(url || '');
+
+/** 届いたファイルの住所から File を作る */
+async function readOpened(url) {
+  let name = '';
+  try { name = decodeURIComponent(new URL(url).pathname.split('/').pop() || ''); } catch {}
+  // Android の content:// の住所の最後は番号のことが多い(ノートの名前はファイルの中から取るので、表示にだけ使う)
+  if (!/\.goodnotes$/i.test(name)) name = '受け取ったファイル.goodnotes';
+  const res = await fetch(cap.convertFileSrc(url));
+  const blob = res.ok ? await res.blob() : null;
+  if (!blob?.size) throw Object.assign(new Error('ファイルを読み込めませんでした'), { fileName: name });
+  return new File([blob], name, { type: blob.type || 'application/octet-stream' });
+}
+
+/** ほかのアプリから開かれたファイルを onFile(File) で渡す(アプリ版だけ)。読めなかったら onError(err) */
+export function onOpenFile(onFile, onError) {
+  if (!plugin('App')) return;
+  listenUrls(async (url) => {
+    if (!isFileUrl(url)) return;
+    try {
+      onFile(await readOpened(url));
+    } catch (err) {
+      onError(err);
+    } finally {
+      // iOS は Inbox に写しを残さない(残すとアプリの容量が増え続ける)
+      if (platform === 'ios') plugin('Filesystem')?.deleteFile({ path: url }).catch(() => {});
+    }
+  });
+}
+
 // ---- Apple・Google でのログイン(js/account-ui.js) ----------------------------------
 // アプリ版は、ログインの画面を OS のブラウザの画面(iOS は SFSafariViewController、Android は Custom Tabs)で開く。
 // アプリの中の WebView では Google がログインを断るため。ログインが済むと、アプリの住所(APP_RETURN)で戻ってくる。
@@ -250,7 +304,7 @@ export function closeAuthPage() {
 export function onAppUrl(fn, { launch = false } = {}) {
   const app = plugin('App');
   if (!app) return;
-  app.addListener('appUrlOpen', (e) => fn(e.url));
+  listenUrls(fn);
   if (launch) app.getLaunchUrl?.().then((r) => r?.url && fn(r.url)).catch(() => {});
 }
 /** LINE・Instagram などのアプリの中のブラウザか(Google はそこでのログインを断る) */

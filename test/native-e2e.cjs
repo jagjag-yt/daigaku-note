@@ -16,13 +16,20 @@ const fail = (m) => { throw new Error(m); };
 
 // アプリの中身(プラグイン)のふり。約束は DavHttpPlugin.java・SaveFilePlugin.java・@capacitor/filesystem と同じ
 const fakeCapacitor = () => {
-  window.__native = { back: null, minimized: 0, files: {}, saved: [], saveCancel: false, removed: 0 };
+  window.__native = { back: null, minimized: 0, files: {}, saved: [], saveCancel: false, removed: 0, urlOpen: [], content: {} };
+  // ほかのアプリから「このアプリで開く」でファイルが渡されたふり(AppPlugin の appUrlOpen と同じ形)
+  window.__native.open = (url, b64) => {
+    window.__native.content[url] = new Blob([Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))]);
+    window.__native.lastUrl = url;
+    for (const cb of window.__native.urlOpen) cb({ url });
+  };
   const up = {};
   const join = (parts) => { const bin = parts.map((b) => atob(b)).join(''); return btoa(bin); };
   window.Capacitor = {
     isNativePlatform: () => true,
     getPlatform: () => 'android',
-    convertFileSrc: (p) => p,
+    // ほかのアプリから開かれたファイル(content://)は、__native.content に入れた中身を返す住所に直す
+    convertFileSrc: (p) => (window.__native.content[p] ? URL.createObjectURL(window.__native.content[p]) : p),
     Plugins: {
       DavHttp: {
         writeChunk: async ({ id, data, append }) => { up[id] = append ? [...(up[id] || []), data] : [data]; },
@@ -38,7 +45,13 @@ const fakeCapacitor = () => {
         cancel: async () => {},
       },
       App: {
-        addListener: async (ev, cb) => { if (ev === 'backButton') window.__native.back = cb; return { remove() {} }; },
+        addListener: async (ev, cb) => {
+          if (ev === 'backButton') window.__native.back = cb;
+          if (ev === 'appUrlOpen') window.__native.urlOpen.push(cb);
+          return { remove() {} };
+        },
+        // Android と同じく、起動したときの住所をずっと返す(ファイルは appUrlOpen でも届くので、ここから読むと二重になる)
+        getLaunchUrl: async () => (window.__native.lastUrl ? { url: window.__native.lastUrl } : undefined),
         minimizeApp: async () => { window.__native.minimized++; },
       },
       Filesystem: {
@@ -167,8 +180,25 @@ async function syncNow(p) {
     await page.evaluate(() => window.__native.back());
     if ((await page.evaluate(() => window.__native.minimized)) !== 1) fail('ログインのページで戻るを押してもアプリが裏に回らない');
     await page.evaluate(() => { window.__native.minimized = 0; });
+    // ログインのページを出しているあいだに .goodnotes が開かれたら、ログインのあとで取り込む
+    const { zipOf, events } = await import('./gn-fixture.mjs');
+    const gnB64 = Buffer.from(zipOf([['index.events.pb', events()]])).toString('base64');
+    await page.evaluate((b64) => window.__native.open('content://com.example.files/document/42', b64), gnB64);
+    await page.waitForFunction(() => /ログインしたあとで取り込みます/.test(document.querySelector('#toast-msg').textContent), null, { timeout: 5000 });
+    if (!(await page.isHidden('#library')) || !(await page.isHidden('#editor'))) fail('ログインの前に開かれたファイルで本棚・ノートを出した');
     await signIn(A, 'signup');
     log('アカウントを作成してログインした(OS の通信だけで送る)');
+    await page.waitForFunction(() => /「骨まとめ」を取り込みました/.test(document.querySelector('#toast-msg').textContent), null, { timeout: 15000 });
+    await page.waitForSelector('#editor:not([hidden])');
+    log('ログインの前に開かれた .goodnotes を、ログインのあとで取り込んで開いた');
+    // ログインしたあとに開かれたファイルはすぐ取り込む。GoodNotes のノートでなければ断る
+    await page.evaluate((b64) => window.__native.open('content://com.example.files/document/43', b64), Buffer.from('not a zip').toString('base64'));
+    await page.waitForFunction(() => /「受け取ったファイル\.goodnotes」を取り込めませんでした/.test(document.querySelector('#toast-msg').textContent), null, { timeout: 15000 });
+    await page.evaluate(() => { location.hash = '#/'; });
+    await page.waitForSelector('#library:not([hidden])');
+    const copies = await page.locator('#notes .card', { hasText: '骨まとめ' }).count();
+    if (copies !== 1) fail(`開かれたファイルを ${copies} 回取り込んだ`);
+    log('GoodNotes のノートでないファイルは、取り込めなかったと知らせる(開かれたノートは1冊だけ)');
 
     // ノートを作って書く
     await page.click('#new-note');
