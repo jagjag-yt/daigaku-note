@@ -55,7 +55,7 @@ const PEN_NIBS = {
 };
 const PEN_DEFAULTS = { nib: 'fountain', sens: 50, stab: 0, dash: '', shape: '' }; // shape: ドラッグで描く図形(空ならふつうに書く)
 
-const APP_VERSION = 'v67'; // sw.js の VERSION と合わせる
+const APP_VERSION = 'v68'; // sw.js の VERSION と合わせる
 const MAX_TABS = 12; // 開いておけるタブの数
 const DEFAULT_HIDDEN = ['laser']; // 最初は隠しておく道具(設定やその他のメニューから使う)
 
@@ -247,6 +247,7 @@ async function init() {
   search.init({ onProgress: (msg) => { const el = $('#search-status'); if (el) el.textContent = msg; } });
   window.addEventListener('hashchange', route);
   route();
+  bindOpenedFiles();
 }
 
 function savePrefs() {
@@ -272,6 +273,7 @@ function route() {
     return;
   }
   accountUI.hideAuth();
+  setTimeout(importOpenedFiles); // ログインのページを出していたあいだに開かれたファイルを取り込む
   // ログイン済みなら本棚へ(履歴に足さずに置き換える。足すと、戻るでログインのページの住所に戻り、また本棚へ…と抜けられないため)
   if (/^#\/(login|signup)\b/.test(location.hash)) history.replaceState(null, '', '#/');
   const m = location.hash.match(/^#\/note\/(\w+)(?:\/p\/(\w+))?/);
@@ -281,6 +283,63 @@ function route() {
   S.lib.folder = fm ? fm[1] : null;
   if (fm) S.lib.filter = 'all';
   showLibrary();
+}
+
+// GoodNotes のノート(.goodnotes)を取り込む。ファイル選択・ほかのアプリから開かれたとき(receiveOpenedFiles)の両方から使う
+async function importGoodnotesFiles(files) {
+  for (const file of files) {
+    try {
+      toast(`「${file.name}」を読み込んでいます…`, 120000);
+      const { importGoodnotes } = await import('./goodnotes.js');
+      const into = curFolder();
+      const r = await importGoodnotes(file, S.rec);
+      if (into) await db.putOps([S.rec.make(r.noteId, 'note.move', { folder: into })], S.rec.clock); // 開いていたフォルダに入れる
+      dav.schedule();
+      for (const pid of r.pageIds) search.markDirty(r.noteId, pid);
+      const parts = [`${r.pages}ページ`, `手書き${r.strokes}本`];
+      if (r.images) parts.push(`画像${r.images}枚`);
+      if (r.texts) parts.push(`テキスト${r.texts}個`);
+      let skipped = r.skippedImages ? `。表示できない形式の画像${r.skippedImages}枚は取り込んでいません` : '';
+      if (r.lostPages) skipped += `。${r.lostPages}ページは背景のPDFがファイルの中に見つからなかったため、白紙で取り込みました`;
+      toast(`「${r.title}」を取り込みました(${parts.join('、')})${skipped}`, skipped ? 8000 : 5000);
+      if (files.length === 1) location.hash = '#/note/' + r.noteId;
+      else if (location.hash.startsWith('#/note/')) location.hash = '#/'; // ノートを開いていたら本棚へ
+      else showLibrary();
+    } catch (err) {
+      console.error(err);
+      toast(`「${file.name}」を取り込めませんでした: ${err.message}`, 8000);
+    }
+  }
+}
+
+// ほかのアプリ(ファイルアプリ・Google ドライブ・LINE など)から「このアプリで開く」で渡された .goodnotes。
+// ログインのページを出しているあいだは取り込まず、本棚・ノートを開けるようになってから取り込む(route() が呼ぶ)
+const openedFiles = [];
+let importingOpened = false;
+function receiveOpenedFiles(files) {
+  openedFiles.push(...files);
+  if (!accountUI.canUse()) toast(`「${files.map((f) => f.name).join('」「')}」は、ログインしたあとで取り込みます`, 6000);
+  importOpenedFiles();
+}
+async function importOpenedFiles() {
+  if (importingOpened || !openedFiles.length || !accountUI.canUse()) return;
+  importingOpened = true;
+  try {
+    while (openedFiles.length && accountUI.canUse()) await importGoodnotesFiles(openedFiles.splice(0));
+  } finally {
+    importingOpened = false;
+  }
+}
+function bindOpenedFiles() {
+  native.onOpenFile((file) => receiveOpenedFiles([file]), (err) => toast(`「${err.fileName || 'ファイル'}」を取り込めませんでした: ${err.message}`, 8000));
+  // ブラウザ版: パソコンの Chrome・Edge にインストールしたとき、.goodnotes を開くアプリに出る(manifest.webmanifest の file_handlers)
+  if (!native.isNative && 'launchQueue' in window) {
+    window.launchQueue.setConsumer(async (params) => {
+      const files = await Promise.all((params.files || []).map((h) => h.getFile().catch(() => null)));
+      const gn = files.filter((f) => f && /\.goodnotes$/i.test(f.name));
+      if (gn.length) receiveOpenedFiles(gn);
+    });
+  }
 }
 
 // この端末にあるノートの数(ログインのページで、ノートが消えないことを知らせるため)
@@ -823,31 +882,10 @@ function bindLibrary() {
       toast('PDFを読み込めませんでした: ' + err.message, 6000);
     }
   };
-  $('#gn-input').onchange = async (e) => {
+  $('#gn-input').onchange = (e) => {
     const files = [...e.target.files];
     e.target.value = '';
-    for (const file of files) {
-      try {
-        toast(`「${file.name}」を読み込んでいます…`, 120000);
-        const { importGoodnotes } = await import('./goodnotes.js');
-        const into = curFolder();
-        const r = await importGoodnotes(file, S.rec);
-        if (into) await db.putOps([S.rec.make(r.noteId, 'note.move', { folder: into })], S.rec.clock); // 開いていたフォルダに入れる
-        dav.schedule();
-        for (const pid of r.pageIds) search.markDirty(r.noteId, pid);
-        const parts = [`${r.pages}ページ`, `手書き${r.strokes}本`];
-        if (r.images) parts.push(`画像${r.images}枚`);
-        if (r.texts) parts.push(`テキスト${r.texts}個`);
-        let skipped = r.skippedImages ? `。表示できない形式の画像${r.skippedImages}枚は取り込んでいません` : '';
-        if (r.lostPages) skipped += `。${r.lostPages}ページは背景のPDFがファイルの中に見つからなかったため、白紙で取り込みました`;
-        toast(`「${r.title}」を取り込みました(${parts.join('、')})${skipped}`, skipped ? 8000 : 5000);
-        if (files.length === 1) location.hash = '#/note/' + r.noteId;
-        else showLibrary();
-      } catch (err) {
-        console.error(err);
-        toast(`「${file.name}」を取り込めませんでした: ${err.message}`, 8000);
-      }
-    }
+    importGoodnotesFiles(files);
   };
   $('#sync-btn').onclick = () => openSync();
   accountUI.init({ askConfirm, toast, showDialog, coarse, setSyncStatus, route, countNotes, penBusy: () => !!(active || penPending) });

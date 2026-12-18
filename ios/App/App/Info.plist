@@ -89,6 +89,49 @@
 			</array>
 		</dict>
 	</array>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>GoodNotes Document</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.goodnotesapp.goodnotes.v5</string>
+				<string>com.goodnotesapp.goodnotes</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<false/>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.zip-archive</string>
+				<string>public.composite-content</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>GoodNotes Document</string>
+			<key>UTTypeIdentifier</key>
+			<string>com.goodnotesapp.goodnotes.v5</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>goodnotes</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.com.goodnotesapp.goodnotes.v5</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
 	<key>GADApplicationIdentifier</key>
 	<string>ca-app-pub-6422017157291772~2131353517</string>
 	<key>SKAdNetworkItems</key>

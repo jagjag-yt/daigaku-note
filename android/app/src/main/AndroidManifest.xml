@@ -49,6 +49,28 @@
                 <data android:scheme="io.github.jagjagyt.daigakunote" />
             </intent-filter>
 
+            <!-- .goodnotes を開くアプリの候補に出す(js/native.js の onOpenFile)。
+                 Android は .goodnotes の種類を知らないので、ファイルアプリ・ダウンロードからは application/octet-stream で届く。
+                 Google ドライブなどは、iOS の GoodNotes が付ける種類か zip で届くことがある。
+                 そのため、種類の分からないファイルや zip を開くときにも候補に出る。GoodNotes のノートでなければ、
+                 取り込むときに中身で断る(js/goodnotes.js) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" />
+                <data android:mimeType="application/vnd.com.goodnotesapp.goodnotes.v5" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+            </intent-filter>
+            <!-- 共有(送る)の候補にも出す(LINE・Google ドライブの「送信」など)。MainActivity.java が「開く」の形に直す -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.com.goodnotesapp.goodnotes.v5" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+            </intent-filter>
+
         </activity>
 
         <provider
